@@ -200,6 +200,16 @@ struct MusicLibraryDiffPlan: Equatable, Sendable {
     var convergedBaselinesByTrackID: [UInt32: SyncedTrackBaseline]
 }
 
+struct MusicBridgeProgress: Equatable, Sendable {
+    var message: String
+    var fraction: Double?
+
+    static func clampedFraction(completed: Int, total: Int) -> Double {
+        guard total > 0 else { return 1.0 }
+        return min(1.0, max(0.0, Double(completed) / Double(total)))
+    }
+}
+
 struct MusicBridgeSyncReport: Equatable, Sendable {
     var importedToMusicApp: Int = 0
     var removedFromIPod: Int = 0
@@ -687,8 +697,10 @@ enum MusicAppBridge {
         serialNumber: String = "",
         freshClickWheelDeltas: [UInt32: IPodClickWheelDelta] = [:],
         ledgerURL: URL = MusicSyncLedger.defaultLedgerFileURL(),
-        onProgress: @Sendable (String) -> Void = { _ in }
+        isCancelled: @Sendable () -> Bool = { false },
+        onProgress: @Sendable (MusicBridgeProgress) -> Void = { _ in }
     ) throws -> MusicBridgeSyncReport {
+        onProgress(MusicBridgeProgress(message: "Scanning iPod and Music.app libraries…", fraction: nil))
         let lib = try openITLibrary()
         let musicTracks = lib.allMediaItems.compactMap(mapMediaItem)
         let musicPlaylists = extractPlaylists(from: lib)
@@ -715,34 +727,89 @@ enum MusicAppBridge {
             }
         }
 
+        let deleteUnits = plan.tracksToDeleteFromIPod.isEmpty ? 0 : 1
+        let copyUnits = plan.tracksToImportIntoMusicApp.count
+        let importUnits = plan.tracksToImportIntoMusicApp.count
+        let mutationUnits = plan.musicAppMutations.count
+        let playlistUnits = plan.playlistsToMirrorToMusicApp.isEmpty ? 0 : 1
+        let ipodPatchUnits = plan.ipodTelemetryPatches.isEmpty ? 0 : 1
+        let totalUnits = max(1, deleteUnits + copyUnits + importUnits + mutationUnits + playlistUnits + ipodPatchUnits)
+        var completedUnits = 0
+
+        func persistLedger(partial: Bool) {
+            var newTracksMap = partial ? devLedger.tracksByKey : [String: SyncedTrackBaseline]()
+            for (tid, var base) in plan.convergedBaselinesByTrackID {
+                let resolvedPID = persistentIDByIPodTrackID[tid] ?? base.musicPersistentID
+                guard let resolvedPID else { continue }
+                base.musicPersistentID = resolvedPID
+                // Only lock in a baseline once matched or successfully imported into Music.app
+                newTracksMap[MusicDeviceLedger.key(for: tid)] = base
+            }
+            devLedger.tracksByKey = newTracksMap
+            if !partial {
+                devLedger.lastSyncedAt = Date()
+            }
+            ledger.devices[dKey] = devLedger
+            ledger.save(to: ledgerURL)
+        }
+
         // 1. Remove offline tracks from iPod that were deleted from Music.app Library
         if !plan.tracksToDeleteFromIPod.isEmpty {
-            onProgress("Removing \(plan.tracksToDeleteFromIPod.count) track\(plan.tracksToDeleteFromIPod.count == 1 ? "" : "s") deleted in Apple Music…")
+            if isCancelled() { throw CancellationError() }
+            onProgress(MusicBridgeProgress(
+                message: "Removing \(plan.tracksToDeleteFromIPod.count) track\(plan.tracksToDeleteFromIPod.count == 1 ? "" : "s") deleted in Apple Music…",
+                fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+            ))
             let idsToRemove = Set(plan.tracksToDeleteFromIPod.map(\.id))
             report.removedFromIPod = try IPod.deleteTracks(ids: idsToRemove, from: volumeURL, deleteFiles: true)
             devLedger.removeTracks(ids: idsToRemove)
+            completedUnits += deleteUnits
         }
 
         // 2. Import missing iPod tracks into Music.app Library (staging permanent Mac copy first if needed)
         if !plan.tracksToImportIntoMusicApp.isEmpty {
-            onProgress("Adding \(plan.tracksToImportIntoMusicApp.count) iPod track\(plan.tracksToImportIntoMusicApp.count == 1 ? "" : "s") to Music.app Library…")
+            let importTotal = plan.tracksToImportIntoMusicApp.count
             var stagedImports = [(item: IPodTrackToImport, macFileURL: URL)]()
-            for item in plan.tracksToImportIntoMusicApp {
+            for (idx, item) in plan.tracksToImportIntoMusicApp.enumerated() {
+                if isCancelled() {
+                    persistLedger(partial: true)
+                    throw CancellationError()
+                }
+                onProgress(MusicBridgeProgress(
+                    message: "Copying iPod tracks to Mac (\(idx + 1)/\(importTotal)) · \(item.track.title)",
+                    fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+                ))
                 if let permanentURL = try ensurePermanentMacAudioFile(for: item.track, archiveRoot: macArchiveRoot) {
                     stagedImports.append((item, permanentURL))
                 }
+                completedUnits += 1
             }
 
-            // Batch AppleScript imports in chunks of 25 so Music.app stays responsive
-            let chunkSize = 25
+            let skippedImportUnits = max(0, importTotal - stagedImports.count)
+            completedUnits += skippedImportUnits
+
+            // Batch AppleScript imports in chunks of 5 so Music.app stays responsive and progress updates smoothly
+            let chunkSize = 5
             var offset = 0
             while offset < stagedImports.count {
+                if isCancelled() {
+                    persistLedger(partial: true)
+                    throw CancellationError()
+                }
                 let end = min(offset + chunkSize, stagedImports.count)
                 let slice = Array(stagedImports[offset..<end])
-                if stagedImports.count > chunkSize {
-                    onProgress("Adding tracks to Music.app (\(end)/\(stagedImports.count))…")
+                let rangeLabel = (offset + 1 == end) ? "\(end)/\(stagedImports.count)" : "\(offset + 1)–\(end) of \(stagedImports.count)"
+                onProgress(MusicBridgeProgress(
+                    message: "Importing into Music.app (\(rangeLabel))…",
+                    fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+                ))
+                let importedIDs: [UInt32: String]
+                do {
+                    importedIDs = try executeImportBatchAppleScript(slice)
+                } catch {
+                    persistLedger(partial: true)
+                    throw error
                 }
-                let importedIDs = try executeImportBatchAppleScript(slice)
                 for (tid, pid) in importedIDs {
                     persistentIDByIPodTrackID[tid] = pid
                     report.importedToMusicApp += 1
@@ -750,19 +817,39 @@ enum MusicAppBridge {
                         report.musicPlaysAdded += importedItem.initialPlayCount
                     }
                 }
+                completedUnits += slice.count
+                onProgress(MusicBridgeProgress(
+                    message: "Imported \(end)/\(stagedImports.count) tracks into Music.app…",
+                    fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+                ))
                 offset = end
             }
         }
 
         // 3. Push Click Wheel play deltas, skip deltas, Last Played dates, star ratings & Favorites to Music.app
         if !plan.musicAppMutations.isEmpty {
-            onProgress("Syncing Click Wheel plays & ratings to Music.app…")
-            let chunkSize = 60
+            let totalMutations = plan.musicAppMutations.count
+            let chunkSize = 30
             var offset = 0
-            while offset < plan.musicAppMutations.count {
-                let end = min(offset + chunkSize, plan.musicAppMutations.count)
+            while offset < totalMutations {
+                if isCancelled() {
+                    persistLedger(partial: true)
+                    throw CancellationError()
+                }
+                let end = min(offset + chunkSize, totalMutations)
                 let slice = Array(plan.musicAppMutations[offset..<end])
-                try executeMutationsAppleScript(slice)
+                let rangeLabel = (offset + 1 == end) ? "\(end)/\(totalMutations)" : "\(offset + 1)–\(end) of \(totalMutations)"
+                onProgress(MusicBridgeProgress(
+                    message: "Syncing plays & ratings to Music.app (\(rangeLabel))…",
+                    fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+                ))
+                do {
+                    try executeMutationsAppleScript(slice)
+                } catch {
+                    persistLedger(partial: true)
+                    throw error
+                }
+                completedUnits += slice.count
                 offset = end
             }
             for m in plan.musicAppMutations {
@@ -778,34 +865,39 @@ enum MusicAppBridge {
 
         // 4. Mirror On-The-Go & iPod playlists into Music.app
         if !plan.playlistsToMirrorToMusicApp.isEmpty {
-            onProgress("Mirroring iPod playlists to Music.app…")
+            if isCancelled() {
+                persistLedger(partial: true)
+                throw CancellationError()
+            }
+            onProgress(MusicBridgeProgress(
+                message: "Mirroring iPod playlists to Music.app…",
+                fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+            ))
             let mirrored = try executeMirrorPlaylistsAppleScript(
                 plan.playlistsToMirrorToMusicApp,
                 persistentIDByIPodTrackID: persistentIDByIPodTrackID
             )
             report.playlistsMirrored = mirrored
+            completedUnits += playlistUnits
         }
 
         // 5. Apply converged Music.app play counts, dates & star ratings back onto iPod
         if !plan.ipodTelemetryPatches.isEmpty {
+            if isCancelled() {
+                persistLedger(partial: true)
+                throw CancellationError()
+            }
+            onProgress(MusicBridgeProgress(
+                message: "Updating iPod library metadata…",
+                fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+            ))
             report.ipodTracksUpdated = try IPod.applyTrackTelemetry(plan.ipodTelemetryPatches, on: volumeURL)
+            completedUnits += ipodPatchUnits
         }
 
         // 6. Save updated convergence baselines to disk
-        var newTracksMap = [String: SyncedTrackBaseline]()
-        for (tid, var base) in plan.convergedBaselinesByTrackID {
-            if let resolvedPID = persistentIDByIPodTrackID[tid] {
-                base.musicPersistentID = resolvedPID
-            }
-            // Only lock in a baseline once matched or successfully imported into Music.app
-            if base.musicPersistentID != nil {
-                newTracksMap[MusicDeviceLedger.key(for: tid)] = base
-            }
-        }
-        devLedger.tracksByKey = newTracksMap
-        devLedger.lastSyncedAt = Date()
-        ledger.devices[dKey] = devLedger
-        ledger.save(to: ledgerURL)
+        persistLedger(partial: false)
+        onProgress(MusicBridgeProgress(message: "Music.app sync complete.", fraction: 1.0))
 
         return report
     }
@@ -837,18 +929,20 @@ enum MusicAppBridge {
 
         var lines = [
             "tell application \"Music\"",
-            "  set outIDs to {}"
+            "  with timeout of 600 seconds",
+            "    set outIDs to {}"
         ]
         for fileURL in missingURLs {
             let escapedPath = escapeAppleScript(fileURL.path)
-            lines.append("  try")
-            lines.append("    set addedItem to (add (POSIX file \"\(escapedPath)\"))")
-            lines.append("    if class of addedItem is list then set addedItem to item 1 of addedItem")
-            lines.append("    set end of outIDs to (persistent ID of addedItem)")
-            lines.append("  end try")
+            lines.append("    try")
+            lines.append("      set addedItem to (add (POSIX file \"\(escapedPath)\"))")
+            lines.append("      if class of addedItem is list then set addedItem to item 1 of addedItem")
+            lines.append("      set end of outIDs to (persistent ID of addedItem)")
+            lines.append("    end try")
         }
-        lines.append("  set AppleScript's text item delimiters to \",\"")
-        lines.append("  return outIDs as text")
+        lines.append("    set AppleScript's text item delimiters to \",\"")
+        lines.append("    return outIDs as text")
+        lines.append("  end timeout")
         lines.append("end tell")
 
         let raw = try runAppleScript(lines.joined(separator: "\n"))
@@ -916,39 +1010,41 @@ enum MusicAppBridge {
         let now = Date()
         var lines = [
             "tell application \"Music\"",
-            "  set outPairs to {}"
+            "  with timeout of 600 seconds",
+            "    set outPairs to {}"
         ]
 
         for entry in items {
             let item = entry.item
             let escapedPath = escapeAppleScript(entry.macFileURL.path)
-            lines.append("  try")
-            lines.append("    set addedTrack to (add (POSIX file \"\(escapedPath)\"))")
-            lines.append("    if class of addedTrack is list then set addedTrack to item 1 of addedTrack")
+            lines.append("    try")
+            lines.append("      set addedTrack to (add (POSIX file \"\(escapedPath)\"))")
+            lines.append("      if class of addedTrack is list then set addedTrack to item 1 of addedTrack")
             if item.initialPlayCount > 0 {
-                lines.append("    set played count of addedTrack to \(item.initialPlayCount)")
+                lines.append("      set played count of addedTrack to \(item.initialPlayCount)")
             }
             if item.initialSkipCount > 0 {
-                lines.append("    set skipped count of addedTrack to \(item.initialSkipCount)")
+                lines.append("      set skipped count of addedTrack to \(item.initialSkipCount)")
             }
             if let pDate = item.lastPlayedDate {
                 let secsAgo = max(0, Int(now.timeIntervalSince(pDate).rounded()))
-                lines.append("    set played date of addedTrack to ((current date) - \(secsAgo))")
+                lines.append("      set played date of addedTrack to ((current date) - \(secsAgo))")
             }
             if item.rating > 0 {
-                lines.append("    set rating of addedTrack to \(item.rating)")
+                lines.append("      set rating of addedTrack to \(item.rating)")
             }
             if item.markFavorited {
-                lines.append("    try")
-                lines.append("      set favorited of addedTrack to true")
-                lines.append("    end try")
+                lines.append("      try")
+                lines.append("        set favorited of addedTrack to true")
+                lines.append("      end try")
             }
-            lines.append("    set end of outPairs to \"\(item.track.id):\" & (persistent ID of addedTrack)")
-            lines.append("  end try")
+            lines.append("      set end of outPairs to \"\(item.track.id):\" & (persistent ID of addedTrack)")
+            lines.append("    end try")
         }
 
-        lines.append("  set AppleScript's text item delimiters to \",\"")
-        lines.append("  return outPairs as text")
+        lines.append("    set AppleScript's text item delimiters to \",\"")
+        lines.append("    return outPairs as text")
+        lines.append("  end timeout")
         lines.append("end tell")
 
         let output = try runAppleScript(lines.joined(separator: "\n"))
@@ -967,32 +1063,36 @@ enum MusicAppBridge {
     private static func executeMutationsAppleScript(_ mutations: [MusicTrackMutation]) throws {
         guard !mutations.isEmpty else { return }
         let now = Date()
-        var lines = ["tell application \"Music\""]
+        var lines = [
+            "tell application \"Music\"",
+            "  with timeout of 600 seconds"
+        ]
 
         for m in mutations {
             let pid = escapeAppleScript(m.persistentIDHex)
-            lines.append("  try")
-            lines.append("    set matchedTrack to (first track of library playlist 1 whose persistent ID is \"\(pid)\")")
+            lines.append("    try")
+            lines.append("      set matchedTrack to (first track of library playlist 1 whose persistent ID is \"\(pid)\")")
             if let p = m.newPlayCount {
-                lines.append("    set played count of matchedTrack to \(p)")
+                lines.append("      set played count of matchedTrack to \(p)")
             }
             if let s = m.newSkipCount {
-                lines.append("    set skipped count of matchedTrack to \(s)")
+                lines.append("      set skipped count of matchedTrack to \(s)")
             }
             if let pDate = m.newPlayedDate {
                 let secsAgo = max(0, Int(now.timeIntervalSince(pDate).rounded()))
-                lines.append("    set played date of matchedTrack to ((current date) - \(secsAgo))")
+                lines.append("      set played date of matchedTrack to ((current date) - \(secsAgo))")
             }
             if let r = m.newRating {
-                lines.append("    set rating of matchedTrack to \(r)")
+                lines.append("      set rating of matchedTrack to \(r)")
             }
             if m.markFavorited {
-                lines.append("    try")
-                lines.append("      set favorited of matchedTrack to true")
-                lines.append("    end try")
+                lines.append("      try")
+                lines.append("        set favorited of matchedTrack to true")
+                lines.append("      end try")
             }
-            lines.append("  end try")
+            lines.append("    end try")
         }
+        lines.append("  end timeout")
         lines.append("end tell")
         _ = try runAppleScript(lines.joined(separator: "\n"))
     }
@@ -1002,7 +1102,10 @@ enum MusicAppBridge {
         persistentIDByIPodTrackID: [UInt32: String]
     ) throws -> Int {
         var mirroredCount = 0
-        var lines = ["tell application \"Music\""]
+        var lines = [
+            "tell application \"Music\"",
+            "  with timeout of 600 seconds"
+        ]
         var hasWork = false
 
         for pl in items {
@@ -1011,24 +1114,25 @@ enum MusicAppBridge {
             hasWork = true
             mirroredCount += 1
             let safeName = escapeAppleScript(pl.name)
-            lines.append("  try")
-            lines.append("    if (exists user playlist \"\(safeName)\") then")
-            lines.append("      set targetPL to user playlist \"\(safeName)\"")
-            lines.append("    else")
-            lines.append("      set targetPL to (make new user playlist with properties {name:\"\(safeName)\"})")
-            lines.append("    end if")
-            lines.append("    set existingIDs to (persistent ID of every track of targetPL)")
+            lines.append("    try")
+            lines.append("      if (exists user playlist \"\(safeName)\") then")
+            lines.append("        set targetPL to user playlist \"\(safeName)\"")
+            lines.append("      else")
+            lines.append("        set targetPL to (make new user playlist with properties {name:\"\(safeName)\"})")
+            lines.append("      end if")
+            lines.append("      set existingIDs to (persistent ID of every track of targetPL)")
             for pid in pids {
                 let safePID = escapeAppleScript(pid)
-                lines.append("    if existingIDs does not contain \"\(safePID)\" then")
-                lines.append("      try")
-                lines.append("        set srcTrack to (first track of library playlist 1 whose persistent ID is \"\(safePID)\")")
-                lines.append("        duplicate srcTrack to targetPL")
-                lines.append("      end try")
-                lines.append("    end if")
+                lines.append("      if existingIDs does not contain \"\(safePID)\" then")
+                lines.append("        try")
+                lines.append("          set srcTrack to (first track of library playlist 1 whose persistent ID is \"\(safePID)\")")
+                lines.append("          duplicate srcTrack to targetPL")
+                lines.append("        end try")
+                lines.append("      end if")
             }
-            lines.append("  end try")
+            lines.append("    end try")
         }
+        lines.append("  end timeout")
         lines.append("end tell")
 
         guard hasWork else { return 0 }

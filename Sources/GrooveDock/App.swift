@@ -343,29 +343,59 @@ struct ContentView: View {
 
     @ViewBuilder
     private var topBannerView: some View {
-        if !model.message.isEmpty || !model.infoBanner.isEmpty {
+        if !model.message.isEmpty {
             HStack(spacing: 12) {
-                if !model.message.isEmpty {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    Text(model.message).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
-                    Spacer(minLength: 12)
-                    Button("Dismiss") { model.message = "" }.glassButton()
-                } else {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Text(model.message).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
+                Spacer(minLength: 12)
+                Button("Dismiss") { model.message = "" }.glassButton()
+            }
+            .padding(.horizontal, 18).padding(.vertical, 11)
+            .liquidGlassCapsule(tint: .red.opacity(0.18))
+            .padding(.horizontal, 24).padding(.top, 10)
+        } else if !model.infoBanner.isEmpty {
+            if model.running, let p = model.bannerProgress {
+                let clamped = min(1.0, max(0.0, p))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 10)
+                        Text("\(Int((clamped * 100).rounded()))%")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button("Stop") { model.cancel() }
+                            .glassButton()
+                            .controlSize(.small)
+                    }
+                    ProgressView(value: clamped)
+                        .tint(.accentColor)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .liquidGlassCard(cornerRadius: 16)
+                .padding(.horizontal, 24).padding(.top, 10)
+            } else {
+                HStack(spacing: 12) {
                     if model.running { ProgressView().controlSize(.small) }
                     else { Image(systemName: "sparkles").foregroundStyle(.tint) }
                     Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 12)
-                    if !model.running {
+                    if model.running {
+                        Button("Stop") { model.cancel() }
+                            .glassButton()
+                            .controlSize(.small)
+                    } else {
                         Button { model.infoBanner = "" } label: {
                             Image(systemName: "xmark").frame(width: 22, height: 22)
                         }
                         .buttonStyle(.borderless)
                     }
                 }
+                .padding(.horizontal, 18).padding(.vertical, 11)
+                .liquidGlassCapsule()
+                .padding(.horizontal, 24).padding(.top, 10)
             }
-            .padding(.horizontal, 18).padding(.vertical, 11)
-            .liquidGlassCapsule(tint: model.message.isEmpty ? nil : .red.opacity(0.18))
-            .padding(.horizontal, 24).padding(.top, 10)
         }
     }
 
@@ -705,11 +735,43 @@ private struct OverviewView: View {
                                 }
                                 .glassButton()
 
-                                Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
-                                    model.syncWithMusicAppNow(silentIfUpToDate: false)
+                                if model.musicSyncActive {
+                                    Button("Cancel", systemImage: "stop.fill") {
+                                        model.cancel()
+                                    }
+                                    .glassButton()
+                                } else {
+                                    Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
+                                        model.syncWithMusicAppNow(silentIfUpToDate: false)
+                                    }
+                                    .glassButton(prominent: true)
+                                    .disabled(model.running)
                                 }
-                                .glassButton(prominent: true)
-                                .disabled(model.running)
+                            }
+                        }
+
+                        if model.musicSyncActive {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let p = model.bannerProgress {
+                                    ProgressView(value: min(1.0, max(0.0, p)))
+                                        .tint(.accentColor)
+                                } else {
+                                    ProgressView()
+                                        .progressViewStyle(.linear)
+                                }
+                                HStack(spacing: 8) {
+                                    Text(model.infoBanner)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    if let p = model.bannerProgress {
+                                        Text("\(Int((min(1.0, max(0.0, p)) * 100).rounded()))%")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                         }
 

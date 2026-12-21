@@ -83,6 +83,23 @@ struct AlbumGroup: Identifiable, Equatable {
     }
 }
 
+private final class SyncCancelToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     var onFinish: (@Sendable () -> Void)?
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -99,6 +116,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var running = false
     @Published var message = ""
     @Published var infoBanner = ""
+    @Published var bannerProgress: Double? = nil
+    @Published var musicSyncActive = false
     @Published var urlInput = ""
     @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
     @Published var pushToIPod: Bool { didSet { UserDefaults.standard.set(pushToIPod, forKey: "pushToIPod") } }
@@ -219,6 +238,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = 0
     private var runner: CommandRunner?
+    private var syncCancelToken: SyncCancelToken?
     private var stopping = false
     private var observers = [NSObjectProtocol]()
     private var pendingClickWheelDeltas = [UInt32: IPodClickWheelDelta]()
@@ -1325,10 +1345,12 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         let archiveRoot = output
         let serial = deviceInfo?.serialNumber ?? IPod.deviceInfo(for: vol).serialNumber
         let freshDeltas = pendingClickWheelDeltas
+        let token = SyncCancelToken()
+        syncCancelToken = token
 
-        running = true; stopping = false; message = ""
+        running = true; stopping = false; message = ""; musicSyncActive = true; bannerProgress = nil
         if !silentIfUpToDate {
-            infoBanner = "Syncing iPod ↔ Music.app library, play counts, ratings & playlists…"
+            infoBanner = "Scanning iPod and Music.app libraries…"
         }
 
         Task {
@@ -1338,13 +1360,21 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                         on: vol,
                         macArchiveRoot: archiveRoot,
                         serialNumber: serial,
-                        freshClickWheelDeltas: freshDeltas
-                    ) { status in
-                        Task { @MainActor in self.infoBanner = status }
+                        freshClickWheelDeltas: freshDeltas,
+                        isCancelled: { token.isCancelled }
+                    ) { progress in
+                        Task { @MainActor in
+                            self.infoBanner = progress.message
+                            self.bannerProgress = progress.fraction
+                        }
                     }
                 }.value
 
                 pendingClickWheelDeltas.removeAll()
+                lastMusicSyncDate = Date()
+                bannerProgress = nil
+                musicSyncActive = false
+                syncCancelToken = nil
                 running = false
                 reloadIPodData()
                 if playlistSource == .musicApp || !musicAppPlaylists.isEmpty {
@@ -1354,8 +1384,15 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                     infoBanner = report.summaryBanner
                 }
             } catch {
+                let wasCancelled = error is CancellationError || stopping
+                bannerProgress = nil
+                musicSyncActive = false
+                syncCancelToken = nil
                 running = false
-                if !silentIfUpToDate {
+                reloadIPodData()
+                if wasCancelled {
+                    infoBanner = "Music.app sync cancelled. Progress so far was saved."
+                } else if !silentIfUpToDate {
                     infoBanner = ""
                     message = error.localizedDescription
                 }
@@ -1937,9 +1974,27 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 if autoSyncMusicApp {
                     let archiveRoot = output
                     let serial = deviceInfo?.serialNumber ?? ""
-                    _ = try? await Task.detached(priority: .utility) {
-                        try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                    let token = SyncCancelToken()
+                    syncCancelToken = token
+                    musicSyncActive = true
+                    bannerProgress = nil
+                    let report = try? await Task.detached(priority: .utility) {
+                        try MusicAppBridge.synchronizeWithMusicApp(
+                            on: vol,
+                            macArchiveRoot: archiveRoot,
+                            serialNumber: serial,
+                            isCancelled: { token.isCancelled }
+                        ) { progress in
+                            Task { @MainActor in
+                                self.infoBanner = progress.message
+                                self.bannerProgress = progress.fraction
+                            }
+                        }
                     }.value
+                    if report != nil { lastMusicSyncDate = Date() }
+                    musicSyncActive = false
+                    bannerProgress = nil
+                    syncCancelToken = nil
                     reloadIPodData()
                 }
             } catch {
@@ -2002,9 +2057,27 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 if autoSyncMusicApp {
                     let archiveRoot = output
                     let serial = deviceInfo?.serialNumber ?? ""
-                    _ = try? await Task.detached(priority: .utility) {
-                        try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                    let token = SyncCancelToken()
+                    syncCancelToken = token
+                    musicSyncActive = true
+                    bannerProgress = nil
+                    let report = try? await Task.detached(priority: .utility) {
+                        try MusicAppBridge.synchronizeWithMusicApp(
+                            on: vol,
+                            macArchiveRoot: archiveRoot,
+                            serialNumber: serial,
+                            isCancelled: { token.isCancelled }
+                        ) { progress in
+                            Task { @MainActor in
+                                self.infoBanner = progress.message
+                                self.bannerProgress = progress.fraction
+                            }
+                        }
                     }.value
+                    if report != nil { lastMusicSyncDate = Date() }
+                    musicSyncActive = false
+                    bannerProgress = nil
+                    syncCancelToken = nil
                     reloadIPodData()
                 }
             } catch {
@@ -2155,7 +2228,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         if panel.runModal() == .OK, let url = panel.url { output = url }
     }
 
-    func cancel() { stopping = true; runner?.cancel() }
+    func cancel() { stopping = true; syncCancelToken?.cancel(); runner?.cancel() }
 
     func retry() {
         for i in jobs.indices where ["Failed", "Cancelled"].contains(jobs[i].state) {
@@ -2365,9 +2438,27 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             if let vol = targetIPod, autoSyncMusicApp, !stopping {
                 let archiveRoot = root
                 let serial = deviceInfo?.serialNumber ?? ""
-                _ = try? await Task.detached(priority: .utility) {
-                    try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                let token = SyncCancelToken()
+                syncCancelToken = token
+                musicSyncActive = true
+                bannerProgress = nil
+                let report = try? await Task.detached(priority: .utility) {
+                    try MusicAppBridge.synchronizeWithMusicApp(
+                        on: vol,
+                        macArchiveRoot: archiveRoot,
+                        serialNumber: serial,
+                        isCancelled: { token.isCancelled }
+                    ) { progress in
+                        Task { @MainActor in
+                            self.infoBanner = progress.message
+                            self.bannerProgress = progress.fraction
+                        }
+                    }
                 }.value
+                if report != nil { lastMusicSyncDate = Date() }
+                musicSyncActive = false
+                bannerProgress = nil
+                syncCancelToken = nil
                 reloadIPodData()
             }
             runner = nil; running = false

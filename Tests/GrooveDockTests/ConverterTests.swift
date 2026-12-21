@@ -874,5 +874,12 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let reloadedDev = reloadedLedger.devices["sn:SN123"]
         XCTAssertTrue(reloadedDev?.tracksByKey[MusicDeviceLedger.key(for: 101)] != nil)
         XCTAssertTrue(reloadedDev?.tracksByKey[MusicDeviceLedger.key(for: 103)] == nil)
+
+        // Progress clamping edge cases
+        XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 0, total: 10), 0.0)
+        XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 5, total: 10), 0.5)
+        XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 12, total: 10), 1.0)
+        XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: -1, total: 10), 0.0)
+        XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 0, total: 0), 1.0)
     }
 }
