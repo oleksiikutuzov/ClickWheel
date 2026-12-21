@@ -19,6 +19,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.1.0</string>
 <key>CFBundleVersion</key><string>2</string>
+<key>NSAppleMusicUsageDescription</key><string>GrooveDock reads your Music.app playlists, play counts, and star ratings so you can sync them with your Classic iPod.</string>
 <key>NSAppleEventsUsageDescription</key><string>GrooveDock syncs star ratings and Click Wheel play counts with Music.app.</string>
 <key>CFBundleURLTypes</key>
 <array>
@@ -32,3 +33,4 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true

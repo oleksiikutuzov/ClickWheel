@@ -1516,75 +1516,82 @@ private struct PlaylistsView: View {
     }
 
     var body: some View {
-        if model.ipodVolume == nil {
-            NoIPodView(model: model)
-        } else {
-            HSplitView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Picker("Source", selection: $model.playlistSource) {
-                        Label("iPod", systemImage: "ipod").tag(PlaylistSidebarSource.ipod)
-                        Label("Music.app", systemImage: "music.note.house").tag(PlaylistSidebarSource.musicApp)
+        HSplitView {
+            VStack(alignment: .leading, spacing: 0) {
+                Picker("Source", selection: $model.playlistSource) {
+                    Label("iPod", systemImage: "ipod").tag(PlaylistSidebarSource.ipod)
+                    Label("Music.app", systemImage: "music.note.house").tag(PlaylistSidebarSource.musicApp)
+                }
+                .liquidGlassTabs()
+                .padding(12)
+                .frame(maxWidth: .infinity)
+                .onChange(of: model.playlistSource) { _, newSrc in
+                    if newSrc == .musicApp && model.musicAppPlaylists.isEmpty {
+                        model.reloadMusicAppPlaylists()
                     }
-                    .liquidGlassTabs()
-                    .padding(12)
-                    .frame(maxWidth: .infinity)
-                    .onChange(of: model.playlistSource) { _, newSrc in
-                        if newSrc == .musicApp && model.musicAppPlaylists.isEmpty {
-                            model.reloadMusicAppPlaylists()
-                        }
-                    }
-                    Divider()
-
-                    if model.playlistSource == .ipod {
-                        List(model.playlists, selection: $model.selectedPlaylistID) { pl in
-                            HStack {
-                                Image(systemName: pl.isMaster ? "ipod" : (pl.isSmart ? "gearshape" : "music.note.list"))
-                                    .symbolRenderingMode(.hierarchical)
-                                    .foregroundStyle(pl.isMaster ? Color.accentColor : Color.secondary)
-                                Text(pl.name).lineLimit(1)
-                                Spacer()
-                                Text("\(pl.trackIDs.count)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .contentTransition(.numericText())
-                            }
-                            .padding(.vertical, 2)
-                            .tag(pl.id)
-                        }
-                        Divider()
-                        HStack(spacing: 10) {
-                            TextField("New playlist…", text: $model.newPlaylistName)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit(makePlaylist)
-                            Button("Add", action: makePlaylist)
-                                .glassButton(prominent: true)
-                                .disabled(model.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.running)
-                        }.padding(12)
-                    } else {
-                        List(model.musicAppPlaylists, selection: $model.selectedMusicAppPlaylistID) { mpl in
-                            HStack(spacing: 8) {
-                                Image(systemName: model.isPinned(mpl) ? "pin.fill" : "music.note.house")
-                                    .foregroundStyle(model.isPinned(mpl) ? Color.accentColor : Color.secondary)
-                                Text(mpl.name).lineLimit(1)
-                                Spacer()
-                                Text("\(mpl.tracks.count)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                            .tag(mpl.id)
-                        }
-                        Divider()
-                        HStack(spacing: 10) {
-                            Toggle("Auto-sync pins", isOn: $model.autoSyncPinnedOnConnect)
-                                .font(.caption)
-                            Spacer()
-                            Button("Reload", systemImage: "arrow.clockwise", action: model.reloadMusicAppPlaylists)
-                                .glassButton()
-                        }.padding(12)
-                    }
-                }.frame(minWidth: 230, idealWidth: 258, maxWidth: 315)
+                }
+                Divider()
 
                 if model.playlistSource == .ipod {
-                    if let playlist = selectedPlaylist {
+                    List(model.playlists, selection: $model.selectedPlaylistID) { pl in
+                        HStack {
+                            Image(systemName: pl.isMaster ? "ipod" : (pl.isSmart ? "gearshape" : "music.note.list"))
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(pl.isMaster ? Color.accentColor : Color.secondary)
+                            Text(pl.name).lineLimit(1)
+                            Spacer()
+                            Text("\(pl.trackIDs.count)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
+                        }
+                        .padding(.vertical, 2)
+                        .tag(pl.id)
+                    }
+                    Divider()
+                    HStack(spacing: 10) {
+                        TextField("New playlist…", text: $model.newPlaylistName)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(makePlaylist)
+                            .disabled(model.ipodVolume == nil)
+                        Button("Add", action: makePlaylist)
+                            .glassButton(prominent: true)
+                            .disabled(model.ipodVolume == nil || model.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.running)
+                    }.padding(12)
+                } else {
+                    List(model.musicAppPlaylists, selection: $model.selectedMusicAppPlaylistID) { mpl in
+                        HStack(spacing: 8) {
+                            Image(systemName: model.isPinned(mpl) ? "pin.fill" : "music.note.house")
+                                .foregroundStyle(model.isPinned(mpl) ? Color.accentColor : Color.secondary)
+                            Text(mpl.name).lineLimit(1)
+                            Spacer()
+                            Text("\(mpl.tracks.count)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                        .tag(mpl.id)
+                    }
+                    Divider()
+                    HStack(spacing: 10) {
+                        Toggle("Auto-sync pins", isOn: $model.autoSyncPinnedOnConnect)
+                            .font(.caption)
+                        Spacer()
+                        Button("Reload", systemImage: "arrow.clockwise", action: model.reloadMusicAppPlaylists)
+                            .glassButton()
+                    }.padding(12)
+                }
+            }
+            .frame(minWidth: 230, idealWidth: 258, maxWidth: 315)
+            .onAppear {
+                if model.playlistSource == .musicApp && model.musicAppPlaylists.isEmpty {
+                    model.reloadMusicAppPlaylists()
+                }
+            }
+
+            if model.playlistSource == .ipod {
+                if model.ipodVolume == nil {
+                    NoIPodView(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let playlist = selectedPlaylist {
                         let trackMap = Dictionary(uniqueKeysWithValues: model.tracks.map { ($0.id, $0) })
                         let resolved = playlist.trackIDs.compactMap { trackMap[$0] }
                         VStack(alignment: .leading, spacing: 0) {
@@ -1676,7 +1683,7 @@ private struct PlaylistsView: View {
                                         model.syncMusicAppPlaylist(mpl)
                                     }
                                     .glassButton(prominent: true)
-                                    .disabled(model.running)
+                                    .disabled(model.running || model.ipodVolume == nil)
                                 }
                             }
                             .padding(.horizontal, 22)
@@ -1713,7 +1720,6 @@ private struct PlaylistsView: View {
                     }
                 }
             }
-        }
     }
 
     private func makePlaylist() {

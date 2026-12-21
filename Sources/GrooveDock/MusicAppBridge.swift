@@ -167,13 +167,30 @@ enum MusicAppBridge {
 
     // MARK: - Music.app Library & Playlists Reader (ITLibrary)
 
+    private static func openITLibrary() throws -> ITLibrary {
+        do {
+            return try ITLibrary(apiVersion: "1.1")
+        } catch let err as NSError {
+            if err.domain == NSCocoaErrorDomain && (err.code == 4097 || err.code == 4099) {
+                throw NSError(
+                    domain: "GrooveDock",
+                    code: 5,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Music.app library access was blocked by macOS Privacy. Allow GrooveDock in System Settings → Privacy & Security → Media & Apple Music, then click Reload."
+                    ]
+                )
+            }
+            throw err
+        }
+    }
+
     static func loadPlaylists() throws -> [MusicAppPlaylist] {
-        let lib = try ITLibrary(apiVersion: "1.1")
+        let lib = try openITLibrary()
         var result = [MusicAppPlaylist]()
         for pl in lib.allPlaylists {
             guard !pl.isMaster,
                   pl.isVisible,
-                  pl.distinguishedKind == .kindNone,
+                  pl.distinguishedKind != .kindMusic,
                   !pl.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let songs = pl.items.compactMap(mapMediaItem)
             guard !songs.isEmpty else { continue }
@@ -184,7 +201,7 @@ enum MusicAppBridge {
     }
 
     static func loadAllTracks() throws -> [MusicAppTrack] {
-        let lib = try ITLibrary(apiVersion: "1.1")
+        let lib = try openITLibrary()
         return lib.allMediaItems.compactMap(mapMediaItem)
     }
 
