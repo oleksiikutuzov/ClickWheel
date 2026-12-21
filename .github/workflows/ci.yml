@@ -69,13 +69,30 @@ jobs:
           path: ClickWheel-macOS-arm64.zip
           retention-days: 14
 
+      - name: Generate OTA Update Manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/ClickWheel.app/Contents/Info.plist)"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/ClickWheel.app/Contents/Info.plist)"
+          swift -module-cache-path "$PWD/.build/module-cache" scripts/sign_update.swift \
+            --manifest \
+            --zip ClickWheel-macOS-arm64.zip \
+            --version "$VERSION" \
+            --build "$BUILD" \
+            --repo "${{ github.repository }}" \
+            --tag "${GITHUB_REF_NAME}" \
+            --out latest.json
+          cat latest.json
+
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip --clobber
+            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip latest.json --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
+            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip latest.json --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
           fi
