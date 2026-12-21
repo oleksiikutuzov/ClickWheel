@@ -22,10 +22,12 @@ Design principles:
 - `Sources/ClickWheel/AgentBridge.swift` — Pure-`Foundation` headless CLI (`status`, `library`, `playlist`, `search`, `download`, `queue`, `sync-music`), JSON-RPC 2.0 MCP `stdio` server (`--mcp`, exposing `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, `enqueue_in_app`, `sync_music_library`), and `clickwheel://` (plus legacy `groovedock://`) deep-link parser/builder.
 - `Sources/ClickWheel/MusicAppBridge.swift` — `ClickWheelStorage` legacy migration helper, macOS `iTunesLibrary` (`Music.app`) reader, lossless two-way bridge (`music-sync-ledger.json`), `LocalArchiveIndex` (NFC-normalized matching against the local archive), `ensurePermanentMacAudioFile`, incremental playlist sync planner, `MusicBridgeProgress` reporting, cooperative cancellation, `NSAppleScript` batch import/mutation/playlist mirroring, pinned playlists model, and `IOKit` USB charging/power telemetry.
 - `Sources/ClickWheel/IntelligenceBridge.swift` — On-device Apple Intelligence (`FoundationModels` `LanguageModelSession`, guarded by `#if canImport(FoundationModels)`) for taste-aware music discovery grounded against Apple Music, iPod Crate Digger playlist curation, 4G monochrome Liner Notes generation, and `AppIntents` (`AppShortcutsProvider`).
+- `Sources/ClickWheel/Updater.swift` — Pure-`Foundation` + `CryptoKit` GitHub Releases OTA updater (`latest.json` fetch, numeric version/build comparison, host allowlist, streaming SHA-256 & optional Ed25519 signature verification, `ditto` extraction + bundle ID check, `AppTranslocation` guard, and detached swap/relaunch script).
 - `scripts/clickwheel` — Convenience CLI wrapper forwarding to `dist/ClickWheel.app/Contents/MacOS/ClickWheel`.
+- `scripts/sign_update.swift` — Ed25519 `--keygen` and `--manifest` generator creating `latest.json` for CI releases (uses optional `UPDATE_SIGNING_KEY` secret and pairs with `Updater.publicKeyBase64`).
 - `scripts/icon.swift` — In-process CoreGraphics/AppKit generator producing the Liquid Glass `AppIcon.icns` without relying on `iconutil`.
 - `scripts/build.sh` — Builds release binary, generates `AppIcon.icns`, assembles `dist/ClickWheel.app` (with `NSAppleMusicUsageDescription` and `NSAppleEventsUsageDescription`), and applies an ad-hoc signature.
-- `scripts/test.sh` — Compiles and runs `ConverterTests.swift` standalone with `swiftc` against `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, and `IntelligenceBridge.swift`.
+- `scripts/test.sh` — Compiles and runs `ConverterTests.swift` standalone with `swiftc` against `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, `IntelligenceBridge.swift`, and `Updater.swift`.
 - `Tests/ClickWheelTests/ConverterTests.swift` — End-to-end test harness (uses custom lightweight `XCTAssertTrue`/`XCTAssertEqual` helpers—no `XCTAssertNotNil`).
 - `.github/workflows/ci.yml` — Quota-safe macOS arm64 test, build, artifact, and tag-release workflow.
 
@@ -85,7 +87,7 @@ Never modify a real mounted `/Volumes/...` iPod directly from shell commands unl
 
 ## Toolchain, CI & UI Rules
 
-1. **No UI Frameworks in Standalone-Tested Modules:** `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, and `IntelligenceBridge.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
+1. **No UI Frameworks in Standalone-Tested Modules:** `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, `IntelligenceBridge.swift`, and `Updater.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
 2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack `SwiftUIMacros`. Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`. Keep `@main` on `ClickWheelEntry` with a **synchronous** `@MainActor static func main()`—never call `ClickWheelApp.main()` inside an `async main()` / `MainActor.run`.
 3. **Compiler & OS Guards:**
    - Target `.macOS(.v14)` in `Package.swift`.

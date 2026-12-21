@@ -77,6 +77,10 @@ ClickWheel is ad-hoc signed (not notarized with a paid Apple Developer certifica
 
 Because ad-hoc builds have no Developer Team ID, updating to a newer release may ask once to re-allow the macOS privacy permissions above.
 
+### Automatic Updates
+
+ClickWheel checks GitHub Releases (`latest.json`) quietly on launch and via **ClickWheel → Check for Updates…** in the menu bar. When installed in `/Applications`, clicking **Update & Restart** downloads, verifies (SHA-256 + Ed25519 when configured), replaces `ClickWheel.app`, clears quarantine, and relaunches automatically. If running from a read-only folder (like `~/Downloads`), it opens the GitHub Release page instead.
+
 ### Optional External Tools (`ffmpeg` & `gamdl`)
 
 ClickWheel works for browsing, playlists, notes, ratings, and local MP3/AAC/ALAC files out of the box. For **audio conversion, Sound Check loudness leveling, and Apple Music downloads**, install these optional CLI tools:
