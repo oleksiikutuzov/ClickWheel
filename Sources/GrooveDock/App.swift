@@ -2074,11 +2074,13 @@ private struct TransferQueuePane: View {
                         Toggle("Push to iPod (\(vol.lastPathComponent))", isOn: $model.pushToIPod)
                             .disabled(model.running)
                         if model.jobs.contains(where: { $0.state == "Completed" && !$0.convertedFiles.isEmpty }) {
-                            Button("Push Completed Queue", action: model.pushCompletedToIPod)
-                                .glassButton().disabled(model.running)
+                            let unpushed = model.unpushedCompletedCount
+                            Button(unpushed > 0 ? "Push Unsynced (\(unpushed))" : "Re-push Completed", action: model.pushCompletedToIPod)
+                                .glassButton(prominent: unpushed > 0)
+                                .disabled(model.running)
                         }
                     } else {
-                        Text("Connect an iPod to auto-sync converted queue items.")
+                        Text("Queue saves automatically—gather or download items anytime, then connect your iPod to push.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 12)
@@ -2113,7 +2115,7 @@ private struct TransferQueuePane: View {
                                     .glassButton()
                             }
                             if !model.running {
-                                Button { model.jobs.removeAll { $0.id == job.id } } label: {
+                                Button { model.removeJob(job.id) } label: {
                                     Image(systemName: "xmark").frame(width: 24, height: 24)
                                 }
                                 .buttonStyle(.borderless).help("Remove from queue")
@@ -2138,7 +2140,7 @@ private struct TransferQueuePane: View {
                 Spacer()
                 LiquidGlassBar(spacing: 12) {
                     if model.jobs.contains(where: { $0.state == "Completed" }) {
-                        Button("Clear Completed") { model.jobs.removeAll { $0.state == "Completed" } }
+                        Button("Clear Completed", action: model.clearCompletedJobs)
                             .glassButton().disabled(model.running)
                     }
                     Button("Retry Failed", action: model.retry)

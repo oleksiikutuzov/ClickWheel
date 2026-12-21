@@ -83,20 +83,6 @@ struct AlbumGroup: Identifiable, Equatable {
     }
 }
 
-struct Job: Identifiable {
-    let id = UUID()
-    let source: URL
-    var customTitle: String?
-    var targetPlaylist: String?
-    var state = "Waiting"
-    var progress: Double?
-    var status = ""
-    var detail = ""
-    var output: URL?
-    var convertedFiles = [URL]()
-    var label: String { customTitle ?? (source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source)) }
-}
-
 private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     var onFinish: (@Sendable () -> Void)?
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -244,6 +230,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
            let decoded = try? JSONDecoder().decode([PinnedPlaylist].self, from: savedPins) {
             pinnedPlaylists = decoded
         }
+        jobs = TransferQueueStore.load()
 
         playerBridge.onFinish = { [weak self] in
             Task { @MainActor in self?.playNext(autoAdvance: true) }
@@ -258,6 +245,11 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 self?.refreshIPod()
             }
         })
+        for lifecycleName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: lifecycleName, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.persistQueue() }
+            })
+        }
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -1040,16 +1032,35 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         catalogSearching = false
     }
 
+    func persistQueue() {
+        TransferQueueStore.save(jobs)
+    }
+
+    func removeJob(_ id: UUID) {
+        jobs.removeAll { $0.id == id }
+        persistQueue()
+    }
+
+    func clearCompletedJobs() {
+        jobs.removeAll { $0.state == "Completed" }
+        persistQueue()
+    }
+
+    var unpushedCompletedCount: Int {
+        jobs.filter { $0.state == "Completed" && !$0.pushedToIPod && !$0.convertedFiles.isEmpty }.count
+    }
+
     func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool, playlistName: String? = nil) {
         let label = item.kind == .album ? "\(item.title) — \(item.artist) (Album)" : "\(item.title) — \(item.artist)"
         if !jobs.contains(where: { $0.source == item.appleMusicURL && $0.state == "Waiting" }) {
             jobs.append(Job(source: item.appleMusicURL, customTitle: label, targetPlaylist: playlistName))
+            persistQueue()
         }
         if startImmediately && !running {
             addPane = .queue
             start()
         } else {
-            infoBanner = "Added '\(item.title)' to transfer queue."
+            infoBanner = "Saved '\(item.title)' in transfer queue."
         }
     }
 
@@ -1760,9 +1771,84 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     func pushCompletedToIPod() {
         guard !running else { return }
         guard let vol = ipodVolume else { message = "Connect or select your iPod first."; return }
-        let files = jobs.filter { $0.state == "Completed" }.flatMap(\.convertedFiles).filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !files.isEmpty else { message = "No completed tracks available to push."; return }
-        pushURLsToIPod(files, volume: vol)
+        let unpushedIndices = jobs.indices.filter {
+            jobs[$0].state == "Completed" && !jobs[$0].pushedToIPod && jobs[$0].convertedFiles.contains(where: { FileManager.default.fileExists(atPath: $0.path) })
+        }
+        let targetIndices = !unpushedIndices.isEmpty ? unpushedIndices : jobs.indices.filter {
+            jobs[$0].state == "Completed" && jobs[$0].convertedFiles.contains(where: { FileManager.default.fileExists(atPath: $0.path) })
+        }
+        guard !targetIndices.isEmpty else { message = "No completed tracks available to push."; return }
+
+        guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
+            message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return
+        }
+        let allowOverwrite = overwrite
+        let wantSC = autoSoundCheck
+        running = true; stopping = false; message = ""
+        Task {
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-ipod-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            do {
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                var totalAdded = 0, totalSkipped = 0, totalOverwritten = 0, finalSongCount = 0
+
+                for (step, jobIdx) in targetIndices.enumerated() {
+                    guard !stopping else { throw CancellationError() }
+                    let validFiles = jobs[jobIdx].convertedFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
+                    guard !validFiles.isEmpty else { continue }
+                    infoBanner = "Pushing queued item \(step + 1)/\(targetIndices.count) · \(jobs[jobIdx].label)"
+
+                    var prepared = [(url: URL, info: MediaInfo)]()
+                    for (fIdx, file) in validFiles.enumerated() {
+                        let worker = CommandRunner(); runner = worker
+                        let res = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
+                        guard res.status == 0 else { continue }
+                        var info = try MediaInfo.parse(res.stdout)
+                        if info.isIPodCompatible {
+                            if wantSC && info.soundCheck == 0 {
+                                info.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: file, runner: worker) ?? 0
+                            }
+                            prepared.append((file, info))
+                        } else {
+                            let staged = tempDir.appendingPathComponent("\(jobIdx)-\(fIdx).m4a")
+                            let conv = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staged, preset: .ipod, info: info, overwrite: true))
+                            guard conv.status == 0 else { continue }
+                            let reProbed = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
+                            var convertedInfo = (reProbed.status == 0 ? try? MediaInfo.parse(reProbed.stdout) : nil) ?? info
+                            if wantSC && convertedInfo.soundCheck == 0 {
+                                convertedInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: staged, runner: worker) ?? 0
+                            }
+                            prepared.append((staged, convertedInfo))
+                        }
+                    }
+
+                    guard !prepared.isEmpty else { continue }
+                    let synced = try await syncTracksToIPodWithIDs(prepared, volume: vol, overwrite: allowOverwrite) { _, _, _ in }
+                    if let plName = jobs[jobIdx].targetPlaylist, !plName.isEmpty, !synced.trackIDs.isEmpty {
+                        let lib = try? IPod.loadLibrary(from: vol)
+                        let existing = lib?.playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(plName) == .orderedSame }
+                        var merged = existing?.trackIDs ?? []
+                        for tid in synced.trackIDs where !merged.contains(tid) { merged.append(tid) }
+                        _ = try? IPod.upsertPlaylist(name: plName, trackIDs: merged, on: vol)
+                    }
+                    jobs[jobIdx].pushedToIPod = true
+                    jobs[jobIdx].status = formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)
+                    totalAdded += synced.result.added
+                    totalOverwritten += synced.result.overwritten
+                    totalSkipped += synced.result.skipped
+                    finalSongCount = synced.result.totalTracks
+                }
+
+                persistQueue()
+                reloadIPodData()
+                let agg = IPodSyncResult(added: totalAdded, overwritten: totalOverwritten, skipped: totalSkipped, totalTracks: finalSongCount)
+                infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: agg)
+            } catch {
+                infoBanner = stopping ? "iPod transfer cancelled." : ""
+                if !stopping { message = error.localizedDescription }
+            }
+            runner = nil; running = false
+        }
     }
 
     private func pushURLsToIPod(_ files: [URL], volume vol: URL, playlistName: String? = nil) {
@@ -1869,6 +1955,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             for url in expandAudioURLs(panel.urls) where !jobs.contains(where: { $0.source == url && $0.state == "Waiting" }) {
                 jobs.append(Job(source: url))
             }
+            persistQueue()
             section = .addMusic
             addPane = .queue
         }
@@ -1879,6 +1966,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             for url in try Gamdl.parseURLs(urlInput) where !jobs.contains(where: { $0.source == url && $0.state == "Waiting" }) {
                 jobs.append(Job(source: url))
             }
+            persistQueue()
             urlInput = ""; message = ""
             addPane = .queue
         } catch { message = error.localizedDescription }
@@ -1901,6 +1989,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             for u in urls where !jobs.contains(where: { $0.source == u && $0.state == "Waiting" }) {
                 jobs.append(Job(source: u, targetPlaylist: playlistName))
             }
+            persistQueue()
             if queries.isEmpty {
                 if autostart && !running && jobs.contains(where: { $0.state == "Waiting" }) {
                     start()
@@ -1918,8 +2007,9 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                             }
                         }
                     }
+                    persistQueue()
                     if resolvedCount > 0 {
-                        infoBanner = "Added \(resolvedCount) recommended item\(resolvedCount == 1 ? "" : "s") to queue."
+                        infoBanner = "Saved \(resolvedCount) recommended item\(resolvedCount == 1 ? "" : "s") in transfer queue."
                     } else if urls.isEmpty {
                         message = "No Apple Music catalog matches found for: \(queries.joined(separator: ", "))"
                     }
@@ -1956,6 +2046,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         for i in jobs.indices where ["Failed", "Cancelled"].contains(jobs[i].state) {
             jobs[i].state = "Waiting"; jobs[i].progress = nil; jobs[i].status = ""; jobs[i].detail = ""
         }
+        persistQueue()
     }
 
     func start() {
@@ -2119,6 +2210,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                         }
 
                         reloadIPodData()
+                        jobs[index].pushedToIPod = true
                         let baseSummary = formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)
                         if !syncedPlaylistNames.isEmpty {
                             jobs[index].status = "\(baseSummary) Playlist: \(syncedPlaylistNames.joined(separator: ", "))"
@@ -2126,19 +2218,24 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                             jobs[index].status = baseSummary
                         }
                     } else if reusedExisting == outputs.count {
+                        jobs[index].pushedToIPod = false
                         jobs[index].status = "Already downloaded (enable 'Overwrite existing files' to replace)"
                     } else if reusedExisting > 0 {
+                        jobs[index].pushedToIPod = false
                         jobs[index].status = "\(outputs.count - reusedExisting) converted, \(reusedExisting) already existed"
                     } else {
-                        jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready" : ""
+                        jobs[index].pushedToIPod = false
+                        jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready on Mac" : "Ready on Mac (connect iPod to push)"
                     }
                     jobs[index].progress = 1
                     jobs[index].state = "Completed"
+                    persistQueue()
                 } catch {
                     jobs[index].progress = nil
                     jobs[index].status = ""
                     jobs[index].state = stopping ? "Cancelled" : "Failed"
                     jobs[index].detail = stopping ? "Cancelled. Existing files were preserved." : error.localizedDescription
+                    persistQueue()
                 }
                 if let temporary { try? FileManager.default.removeItem(at: temporary) }
                 if let stagingDir { try? FileManager.default.removeItem(at: stagingDir) }

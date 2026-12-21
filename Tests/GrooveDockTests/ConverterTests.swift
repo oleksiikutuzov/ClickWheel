@@ -687,5 +687,21 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let curated = IntelligenceBridge.parseCuratedPlaylistOutput(rawPlaylist, fallbackName: "Mix")
         XCTAssertEqual(curated.name, "Midnight French Touch")
         XCTAssertEqual(curated.trackIDs, [101, 108, 112])
+
+        // Persistent Transfer Queue round-trip & interrupted-job recovery
+        let tempQueueFile = FileManager.default.temporaryDirectory.appendingPathComponent("gd-queue-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempQueueFile) }
+        let u1 = URL(string: "https://music.apple.com/us/album/discovery/697194953")!
+        let u2 = URL(string: "https://music.apple.com/us/album/moon-safari/697195000")!
+        let j1 = Job(source: u1, customTitle: "Discovery", targetPlaylist: "AI Picks", state: "Downloading", progress: 0.45)
+        let j2 = Job(source: u2, customTitle: "Moon Safari", targetPlaylist: "AI Picks", state: "Completed", progress: 1.0, convertedFiles: [URL(fileURLWithPath: "/tmp/01.m4a")], pushedToIPod: false)
+        TransferQueueStore.save([j1, j2], to: tempQueueFile)
+        let restored = TransferQueueStore.load(from: tempQueueFile)
+        XCTAssertEqual(restored.count, 2)
+        XCTAssertEqual(restored[0].state, "Waiting")
+        XCTAssertEqual(restored[0].progress, nil)
+        XCTAssertEqual(restored[0].targetPlaylist, "AI Picks")
+        XCTAssertEqual(restored[1].state, "Completed")
+        XCTAssertFalse(restored[1].pushedToIPod)
     }
 }

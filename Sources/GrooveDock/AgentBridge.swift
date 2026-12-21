@@ -1,5 +1,66 @@
 import Foundation
 
+struct Job: Identifiable, Codable, Equatable, Sendable {
+    var id = UUID()
+    var source: URL
+    var customTitle: String?
+    var targetPlaylist: String?
+    var state = "Waiting"
+    var progress: Double?
+    var status = ""
+    var detail = ""
+    var output: URL?
+    var convertedFiles = [URL]()
+    var pushedToIPod = false
+
+    var label: String { customTitle ?? (source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source)) }
+}
+
+enum TransferQueueStore {
+    static let inFlightStates: Set<String> = ["Downloading", "Inspecting", "Converting", "Syncing iPod"]
+
+    static func defaultQueueFileURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return appSupport
+            .appendingPathComponent("GrooveDock", isDirectory: true)
+            .appendingPathComponent("transfer-queue.json")
+    }
+
+    static func save(_ jobs: [Job], to fileURL: URL = defaultQueueFileURL()) {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let cleaned = jobs.map { job -> Job in
+                var copy = job
+                if inFlightStates.contains(copy.state) {
+                    copy.progress = nil
+                }
+                return copy
+            }
+            let data = try JSONEncoder().encode(cleaned)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Best-effort local queue persistence
+        }
+    }
+
+    static func load(from fileURL: URL = defaultQueueFileURL()) -> [Job] {
+        guard let data = try? Data(contentsOf: fileURL),
+              let decoded = try? JSONDecoder().decode([Job].self, from: data) else {
+            return []
+        }
+        return decoded.map { job in
+            var copy = job
+            if inFlightStates.contains(copy.state) {
+                copy.state = "Waiting"
+                copy.progress = nil
+                copy.status = "Interrupted — ready to resume"
+            }
+            return copy
+        }
+    }
+}
+
 enum GrooveDockDeepLink: Equatable, Sendable {
     case enqueue(urls: [URL], queries: [String], entity: CatalogEntity, playlistName: String?, autostart: Bool)
     case search(query: String, entity: CatalogEntity)
