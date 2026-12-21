@@ -366,9 +366,11 @@ struct ContentView: View {
                             .font(.caption.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                        Button("Stop") { model.cancel() }
-                            .glassButton()
-                            .controlSize(.small)
+                        if !model.installingUpdate {
+                            Button("Stop") { model.cancel() }
+                                .glassButton()
+                                .controlSize(.small)
+                        }
                     }
                     ProgressView(value: clamped)
                         .tint(.accentColor)
@@ -383,9 +385,11 @@ struct ContentView: View {
                     Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 12)
                     if model.running {
-                        Button("Stop") { model.cancel() }
-                            .glassButton()
-                            .controlSize(.small)
+                        if !model.installingUpdate {
+                            Button("Stop") { model.cancel() }
+                                .glassButton()
+                                .controlSize(.small)
+                        }
                     } else {
                         Button { model.infoBanner = "" } label: {
                             Image(systemName: "xmark").frame(width: 22, height: 22)
@@ -398,6 +402,30 @@ struct ContentView: View {
                 .liquidGlassCapsule()
                 .padding(.horizontal, 24).padding(.top, 10)
             }
+        } else if let update = model.availableUpdate, !model.running {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+                Text("ClickWheel \(UpdateManifest.cleanVersion(update.version)) is available")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 12)
+                Button("Release Notes") { model.openAvailableUpdateReleaseNotes() }
+                    .glassButton()
+                    .controlSize(.small)
+                Button(Updater.canSelfReplace(bundleURL: Bundle.main.bundleURL) ? "Update & Restart" : "Download…") {
+                    model.installAvailableUpdate()
+                }
+                .glassButton(prominent: true)
+                .controlSize(.small)
+                Button { model.dismissAvailableUpdate() } label: {
+                    Image(systemName: "xmark").frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss update")
+            }
+            .padding(.horizontal, 18).padding(.vertical, 11)
+            .liquidGlassCapsule()
+            .padding(.horizontal, 24).padding(.top, 10)
         }
     }
 
@@ -2705,7 +2733,14 @@ struct ClickWheelApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
             .defaultSize(width: 1100, height: 740)
-            .commands { CommandGroup(replacing: .newItem) {} }
+            .commands {
+                CommandGroup(replacing: .newItem) {}
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") {
+                        NotificationCenter.default.post(name: Updater.checkForUpdatesNotification, object: nil)
+                    }
+                }
+            }
     }
 }
 

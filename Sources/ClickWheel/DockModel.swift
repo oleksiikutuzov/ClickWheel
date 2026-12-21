@@ -118,6 +118,10 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var infoBanner = ""
     @Published var bannerProgress: Double? = nil
     @Published var musicSyncActive = false
+    @Published var availableUpdate: UpdateManifest? = nil
+    @Published var checkingForUpdates = false
+    @Published var installingUpdate = false
+    @Published var autoCheckUpdates: Bool { didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: "autoCheckUpdates") } }
     @Published var urlInput = ""
     @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
     @Published var pushToIPod: Bool { didSet { UserDefaults.standard.set(pushToIPod, forKey: "pushToIPod") } }
@@ -271,6 +275,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         autoSoundCheck = UserDefaults.standard.object(forKey: "autoSoundCheck") == nil ? true : UserDefaults.standard.bool(forKey: "autoSoundCheck")
         autoSyncPinnedOnConnect = UserDefaults.standard.object(forKey: "autoSyncPinnedOnConnect") == nil ? true : UserDefaults.standard.bool(forKey: "autoSyncPinnedOnConnect")
         autoSyncMusicApp = UserDefaults.standard.object(forKey: "autoSyncMusicApp") == nil ? true : UserDefaults.standard.bool(forKey: "autoSyncMusicApp")
+        autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") == nil ? true : defaults.bool(forKey: "autoCheckUpdates")
         if let savedPins = UserDefaults.standard.data(forKey: "pinnedPlaylistsJSON"),
            let decoded = try? JSONDecoder().decode([PinnedPlaylist].self, from: savedPins) {
             pinnedPlaylists = decoded
@@ -299,6 +304,17 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 self?.reloadExternalQueueChanges()
             }
         })
+        observers.append(NotificationCenter.default.addObserver(forName: Updater.checkForUpdatesNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkForUpdates(silent: false)
+            }
+        })
+        if autoCheckUpdates {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self?.checkForUpdates(silent: true)
+            }
+        }
         for lifecycleName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: lifecycleName, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.persistQueue() }
@@ -2565,6 +2581,100 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     private func failure(_ text: String) -> NSError {
         NSError(domain: "ClickWheel", code: 1, userInfo: [NSLocalizedDescriptionKey: text.isEmpty ? "The audio tool exited unsuccessfully. Check that the input is readable, unprotected audio." : text + "\nUse a readable DRM-free source file; ClickWheel cannot unlock protected audio."])
+    }
+
+    // MARK: - Over-the-Air Updates (GitHub Releases)
+
+    func checkForUpdates(silent: Bool = false) {
+        guard !checkingForUpdates && !installingUpdate else { return }
+        checkingForUpdates = true
+        if !silent {
+            message = ""
+            infoBanner = "Checking for ClickWheel updates…"
+        }
+        Task { [weak self] in
+            defer { self?.checkingForUpdates = false }
+            do {
+                let manifest = try await Updater.fetchLatestManifest()
+                guard let self else { return }
+                let current = Updater.currentVersionAndBuild()
+                if Updater.isNewer(
+                    remoteVersion: manifest.version,
+                    remoteBuild: manifest.build,
+                    currentVersion: current.version,
+                    currentBuild: current.build
+                ) {
+                    let dismissed = UserDefaults.standard.string(forKey: "dismissedUpdateVersion")
+                    if !silent || dismissed != UpdateManifest.cleanVersion(manifest.version) {
+                        self.availableUpdate = manifest
+                        if !silent { self.infoBanner = "" }
+                    }
+                } else if !silent {
+                    self.availableUpdate = nil
+                    self.infoBanner = "ClickWheel \(current.version) is up to date."
+                }
+            } catch {
+                guard let self else { return }
+                if !silent {
+                    self.infoBanner = ""
+                    self.message = "Could not check for updates: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func dismissAvailableUpdate() {
+        if let v = availableUpdate?.version {
+            UserDefaults.standard.set(UpdateManifest.cleanVersion(v), forKey: "dismissedUpdateVersion")
+        }
+        availableUpdate = nil
+    }
+
+    func openAvailableUpdateReleaseNotes() {
+        guard let urlStr = availableUpdate?.releaseNotesURL, let url = URL(string: urlStr) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func installAvailableUpdate() {
+        guard let manifest = availableUpdate, !running, !installingUpdate else { return }
+        let targetBundle = Bundle.main.bundleURL
+        guard Updater.canSelfReplace(bundleURL: targetBundle) else {
+            if let fallback = URL(string: manifest.releaseNotesURL) ?? URL(string: manifest.downloadURL) {
+                NSWorkspace.shared.open(fallback)
+            }
+            infoBanner = "Opened ClickWheel \(UpdateManifest.cleanVersion(manifest.version)) release. Move ClickWheel.app to /Applications for 1-click OTA updates."
+            return
+        }
+
+        running = true
+        installingUpdate = true
+        message = ""
+        bannerProgress = 0
+        infoBanner = "Downloading ClickWheel \(UpdateManifest.cleanVersion(manifest.version))…"
+
+        Task { [weak self] in
+            do {
+                let stagedApp = try await Updater.downloadAndPrepareUpdate(manifest: manifest) { status, fraction in
+                    Task { @MainActor in
+                        self?.infoBanner = status
+                        self?.bannerProgress = fraction
+                    }
+                }
+                await MainActor.run {
+                    self?.infoBanner = "Installing ClickWheel \(UpdateManifest.cleanVersion(manifest.version)) and restarting…"
+                    self?.bannerProgress = 1.0
+                }
+                try Updater.launchSwapScript(stagedAppURL: stagedApp, targetAppURL: targetBundle)
+                NSApplication.shared.terminate(nil)
+            } catch {
+                guard let self else { return }
+                self.running = false
+                self.installingUpdate = false
+                self.bannerProgress = nil
+                self.infoBanner = ""
+                self.message = "Update failed: \(error.localizedDescription)"
+            }
+        }
     }
 
     func enableNotifications() {
