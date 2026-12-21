@@ -31,8 +31,9 @@ Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio conver
 # Download recommended music (by query or URL), convert to 16-bit/44.1kHz ALAC, Sound Check, push to iPod & add to playlist
 ./scripts/groovedock download "Boards of Canada - Music Has the Right to Children" --playlist "Recommended"
 
-# Or send recommendations into the open GrooveDock.app GUI window
-./scripts/groovedock enqueue "Aphex Twin - Selected Ambient Works 85-92" --playlist "Recommended"
+# Save albums/songs into GrooveDock's persistent Transfer Queue for later (works even while GrooveDock.app is closed)
+./scripts/groovedock queue "Aphex Twin - Selected Ambient Works 85-92" --playlist "Recommended"
+./scripts/groovedock queue --list
 ```
 
 ### 2. Model Context Protocol (`--mcp`)

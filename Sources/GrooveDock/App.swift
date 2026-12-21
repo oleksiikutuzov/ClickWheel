@@ -233,31 +233,18 @@ struct ContentView: View {
                 }
 
                 // Floating Liquid Glass Device Dock Card in Sidebar
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 9) {
                     if let info = model.deviceInfo {
                         HStack(spacing: 10) {
                             Image(systemName: "ipod")
-                                .font(.system(size: 24, weight: .medium))
+                                .font(.system(size: 22, weight: .medium))
                                 .symbolRenderingMode(.hierarchical)
                                 .foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(info.name).font(.callout.weight(.semibold)).lineLimit(1)
-                                HStack(spacing: 5) {
-                                    Text("\(formatBytes(info.freeBytes)) free")
-                                    if let pwr = model.powerStatus {
-                                        Text("·")
-                                        Image(systemName: pwr.symbolName)
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
-                                        Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0)mA" } ?? "USB"))
-                                    }
-                                }
-                                .font(.caption2).foregroundStyle(.secondary)
+                            Text(info.name)
+                                .font(.callout.weight(.semibold))
                                 .lineLimit(1)
-                                .help(model.powerStatus?.detailNote ?? "")
-                            }
-                            Spacer(minLength: 8)
-                            HStack(spacing: 6) {
+                            Spacer(minLength: 6)
+                            HStack(spacing: 4) {
                                 Button { model.refreshIPod() } label: {
                                     Image(systemName: "arrow.clockwise")
                                         .frame(width: 24, height: 24)
@@ -270,12 +257,33 @@ struct ContentView: View {
                                 .buttonStyle(.borderless).help("Safely eject iPod").disabled(model.running)
                             }
                         }
+
                         if info.totalBytes > 0 {
                             let used = Double(max(0, info.totalBytes - info.freeBytes))
                             ProgressView(value: used, total: Double(info.totalBytes))
                                 .controlSize(.mini)
                                 .tint(.accentColor)
                         }
+
+                        HStack(spacing: 6) {
+                            Text("\(formatBytes(info.freeBytes)) free")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                                .contentTransition(.numericText())
+                            Spacer(minLength: 6)
+                            if let pwr = model.powerStatus {
+                                HStack(spacing: 3) {
+                                    Image(systemName: pwr.symbolName)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
+                                    Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0) mA" } ?? "USB"))
+                                        .lineLimit(1)
+                                }
+                                .help(pwr.detailNote)
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "ipod").foregroundStyle(.secondary)

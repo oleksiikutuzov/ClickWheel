@@ -64,11 +64,13 @@ enum TransferQueueStore {
 enum GrooveDockDeepLink: Equatable, Sendable {
     case enqueue(urls: [URL], queries: [String], entity: CatalogEntity, playlistName: String?, autostart: Bool)
     case search(query: String, entity: CatalogEntity)
+    case startQueue
 }
 
 enum AgentBridge {
+    static let queueChangedNotification = Notification.Name("local.groovedock.queueDidChange")
     static let cliCommands: Set<String> = [
-        "status", "library", "playlist", "search", "download", "enqueue", "mcp", "--mcp", "--cli", "--help", "-h", "help"
+        "status", "library", "playlist", "search", "download", "queue", "enqueue", "mcp", "--mcp", "--cli", "--help", "-h", "help"
     ]
 
     static func shouldRunHeadless(arguments: [String]) -> Bool {
@@ -89,6 +91,9 @@ enum AgentBridge {
         let entity: CatalogEntity = rawType == "song" ? .song : .album
 
         switch action {
+        case "start":
+            return .startQueue
+
         case "search":
             let q = (items.first(where: { $0.name == "q" || $0.name == "query" })?.value ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -594,6 +599,109 @@ enum AgentBridge {
         }
     }
 
+    static func queueStatusPayload(queueFileURL: URL = TransferQueueStore.defaultQueueFileURL()) -> [String: Any] {
+        let jobs = TransferQueueStore.load(from: queueFileURL)
+        return [
+            "queueFile": queueFileURL.path,
+            "totalCount": jobs.count,
+            "waitingCount": jobs.filter { $0.state == "Waiting" }.count,
+            "completedUnsyncedCount": jobs.filter { $0.state == "Completed" && !$0.pushedToIPod }.count,
+            "items": jobs.map { j -> [String: Any] in
+                [
+                    "id": j.id.uuidString,
+                    "label": j.label,
+                    "source": j.source.absoluteString,
+                    "state": j.state,
+                    "playlist": j.targetPlaylist ?? NSNull(),
+                    "pushedToIPod": j.pushedToIPod
+                ]
+            }
+        ]
+    }
+
+    static func queueItemsToDisk(
+        inputs: [String],
+        entity: CatalogEntity = .album,
+        playlistName: String? = nil,
+        autostartInApp: Bool = false,
+        queueFileURL: URL = TransferQueueStore.defaultQueueFileURL()
+    ) async throws -> [String: Any] {
+        if inputs.isEmpty {
+            return queueStatusPayload(queueFileURL: queueFileURL)
+        }
+
+        let cleanPlaylist: String? = {
+            let trimmed = playlistName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+
+        var jobs = TransferQueueStore.load(from: queueFileURL)
+        var addedItems = [[String: Any]]()
+
+        func appendIfNotWaiting(_ job: Job) {
+            if !jobs.contains(where: { $0.source == job.source && $0.state == "Waiting" }) {
+                jobs.append(job)
+                addedItems.append([
+                    "label": job.label,
+                    "source": job.source.absoluteString,
+                    "playlist": job.targetPlaylist ?? NSNull()
+                ])
+            }
+        }
+
+        for raw in inputs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let expanded = (trimmed as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+
+            if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) {
+                let u = URL(fileURLWithPath: expanded)
+                if isDir.boolValue {
+                    for f in Gamdl.downloadedFiles(in: u) {
+                        appendIfNotWaiting(Job(source: f, targetPlaylist: cleanPlaylist))
+                    }
+                } else {
+                    appendIfNotWaiting(Job(source: u, targetPlaylist: cleanPlaylist))
+                }
+            } else if let parsed = try? Gamdl.parseURLs(trimmed), !parsed.isEmpty {
+                for u in parsed {
+                    appendIfNotWaiting(Job(source: u, targetPlaylist: cleanPlaylist))
+                }
+            } else {
+                let matches = try await Gamdl.searchCatalog(term: trimmed, entity: entity, limit: 4)
+                guard let best = matches.first else {
+                    throw agentError("No Apple Music \(entity.apiEntity) found matching '\(trimmed)'.")
+                }
+                let label = best.kind == .album ? "\(best.title) — \(best.artist) (Album)" : "\(best.title) — \(best.artist)"
+                appendIfNotWaiting(Job(source: best.appleMusicURL, customTitle: label, targetPlaylist: cleanPlaylist))
+            }
+        }
+
+        TransferQueueStore.save(jobs, to: queueFileURL)
+        if queueFileURL == TransferQueueStore.defaultQueueFileURL() {
+            DistributedNotificationCenter.default().postNotificationName(
+                queueChangedNotification,
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+        }
+
+        if autostartInApp, let startLink = URL(string: "groovedock://start") {
+            try openDeepLinkInApp(startLink)
+        }
+
+        return [
+            "addedCount": addedItems.count,
+            "added": addedItems,
+            "waitingCount": jobs.filter { $0.state == "Waiting" }.count,
+            "totalInQueue": jobs.count,
+            "autostarted": autostartInApp,
+            "queueFile": queueFileURL.path
+        ]
+    }
+
     // MARK: - Headless CLI Entrypoint
 
     static func runHeadlessIfRequested(arguments: [String]) async -> Bool {
@@ -684,23 +792,30 @@ enum AgentBridge {
                 }
                 printJSON(result)
 
-            case "enqueue":
+            case "queue", "enqueue":
                 let typeStr = flagValue("--type", in: &args)?.lowercased()
                 let entity: CatalogEntity = typeStr == "song" ? .song : .album
                 let playlist = flagValue("--playlist", in: &args)
-                let autostart = !consumeFlag("--no-autostart", in: &args)
-                _ = consumeFlag("--autostart", in: &args)
-                var urls = [URL]()
-                var queries = [String]()
-                for item in positional(in: args) {
-                    if let parsed = try? Gamdl.parseURLs(item) { urls.append(contentsOf: parsed) }
-                    else { queries.append(item) }
+                let clearAll = consumeFlag("--clear", in: &args)
+                let listOnly = consumeFlag("--list", in: &args)
+                let autostart = consumeFlag("--autostart", in: &args) || consumeFlag("--start", in: &args)
+                _ = consumeFlag("--no-autostart", in: &args)
+
+                if clearAll {
+                    TransferQueueStore.save([])
+                    DistributedNotificationCenter.default().postNotificationName(queueChangedNotification, object: nil, userInfo: nil, deliverImmediately: true)
+                    printJSON(["cleared": true, "totalCount": 0])
+                } else if listOnly || positional(in: args).isEmpty {
+                    printJSON(queueStatusPayload())
+                } else {
+                    let result = try await queueItemsToDisk(
+                        inputs: positional(in: args),
+                        entity: entity,
+                        playlistName: playlist,
+                        autostartInApp: autostart
+                    )
+                    printJSON(result)
                 }
-                guard let link = makeEnqueueDeepLink(urls: urls, queries: queries, entity: entity, playlistName: playlist, autostart: autostart) else {
-                    throw agentError("Usage: groovedock enqueue <url-or-query>... [--type album|song] [--playlist <name>] [--no-autostart]")
-                }
-                try openDeepLinkInApp(link)
-                printJSON(["enqueued": true, "deepLink": link.absoluteString])
 
             default:
                 throw agentError("Unknown command '\(cmd)'. Run with --help for usage.")
@@ -803,20 +918,19 @@ enum AgentBridge {
             ],
             [
                 "name": "enqueue_in_app",
-                "description": "Send Apple Music URLs or search queries into the open GrooveDock.app macOS GUI transfer queue via groovedock://.",
+                "description": "Add Apple Music URLs, natural search queries, or local files to GrooveDock's persistent Transfer Queue on disk (works even when GrooveDock.app is closed, and live-updates GrooveDock.app if open). Pass empty items to inspect the current queue.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "items": [
                             "type": "array",
                             "items": ["type": "string"],
-                            "description": "Apple Music URLs or search queries to enqueue in GrooveDock.app."
+                            "description": "Apple Music URLs, natural search queries (e.g. 'Air - Moon Safari'), or local file paths to save in the Transfer Queue. Omit or pass [] to list current queue."
                         ],
-                        "type": ["type": "string", "enum": ["album", "song"]],
-                        "playlist_name": ["type": "string"],
-                        "autostart": ["type": "boolean", "description": "Automatically start downloading in GrooveDock.app (default: true)."]
-                    ],
-                    "required": ["items"]
+                        "type": ["type": "string", "enum": ["album", "song"], "description": "Catalog entity type when resolving search queries (default: album)."],
+                        "playlist_name": ["type": "string", "description": "Optional iPod playlist name to assign when the queued items are pushed."],
+                        "autostart": ["type": "boolean", "description": "Open GrooveDock.app and start processing the queue immediately (default: false — quietly saves to queue for later)."]
+                    ]
                 ]
             ]
         ]
@@ -917,22 +1031,17 @@ enum AgentBridge {
                         overwrite: overwrite
                     )
 
-                case "enqueue_in_app":
+                case "enqueue_in_app", "add_to_queue":
                     let items = args["items"] as? [String] ?? []
                     let entity: CatalogEntity = (args["type"] as? String)?.lowercased() == "song" ? .song : .album
                     let playlist = args["playlist_name"] as? String
-                    let autostart = (args["autostart"] as? Bool) ?? true
-                    var urls = [URL]()
-                    var queries = [String]()
-                    for item in items {
-                        if let parsed = try? Gamdl.parseURLs(item) { urls.append(contentsOf: parsed) }
-                        else { queries.append(item) }
-                    }
-                    guard let link = makeEnqueueDeepLink(urls: urls, queries: queries, entity: entity, playlistName: playlist, autostart: autostart) else {
-                        throw agentError("Provide at least one URL or search query in 'items'.")
-                    }
-                    try openDeepLinkInApp(link)
-                    payload = ["enqueued": true, "deepLink": link.absoluteString]
+                    let autostart = (args["autostart"] as? Bool) ?? false
+                    payload = try await queueItemsToDisk(
+                        inputs: items,
+                        entity: entity,
+                        playlistName: playlist,
+                        autostartInApp: autostart
+                    )
 
                 default:
                     return [
@@ -1063,7 +1172,7 @@ enum AgentBridge {
           groovedock playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]
           groovedock search <query> [--type album|song] [--limit <n>]
           groovedock download <url-or-query>... [--type album|song] [--preset ipod|alac|aac] [--playlist <name>] [--no-push] [--no-soundcheck] [--overwrite]
-          groovedock enqueue <url-or-query>... [--type album|song] [--playlist <name>] [--no-autostart]
+          groovedock queue [<url-or-query>...] [--type album|song] [--playlist <name>] [--autostart] [--list] [--clear]
           groovedock mcp
         """
         FileHandle.standardOutput.write(Data((text + "\n").utf8))

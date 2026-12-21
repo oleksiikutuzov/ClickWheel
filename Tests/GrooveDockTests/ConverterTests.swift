@@ -637,6 +637,20 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             "method": "nonexistent/method"
         ]))
         XCTAssertNotEqual(unknownReply["error"] as? [String: Any] == nil, true)
+
+        // Headless persistent queue CLI / MCP helper verification
+        XCTAssertEqual(AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "groovedock://start"))), .startQueue)
+        let queueFile = root.appendingPathComponent("cli-queue.json")
+        let queued = try await AgentBridge.queueItemsToDisk(
+            inputs: ["https://music.apple.com/us/album/discovery/697194953", hiResFlac.path],
+            playlistName: "Saved For Later",
+            autostartInApp: false,
+            queueFileURL: queueFile
+        )
+        XCTAssertEqual(queued["addedCount"] as? Int, 2)
+        XCTAssertEqual(queued["waitingCount"] as? Int, 2)
+        let statusAfterQueue = AgentBridge.queueStatusPayload(queueFileURL: queueFile)
+        XCTAssertEqual(statusAfterQueue["totalCount"] as? Int, 2)
     }
 
     func testMusicAppDiffPowerAndIntelligenceParsers() {

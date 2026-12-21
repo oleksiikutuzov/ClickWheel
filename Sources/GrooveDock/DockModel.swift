@@ -242,7 +242,13 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             Task { @MainActor in
                 self?.gamdlAuthenticated = Gamdl.isAuthenticated()
                 self?.intelligenceState = IntelligenceBridge.availability()
+                self?.reloadExternalQueueChanges()
                 self?.refreshIPod()
+            }
+        })
+        observers.append(DistributedNotificationCenter.default().addObserver(forName: AgentBridge.queueChangedNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.reloadExternalQueueChanges()
             }
         })
         for lifecycleName in [NSApplication.didResignActiveNotification, NSApplication.willTerminateNotification] {
@@ -1034,6 +1040,19 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     func persistQueue() {
         TransferQueueStore.save(jobs)
+    }
+
+    func reloadExternalQueueChanges() {
+        let diskJobs = TransferQueueStore.load()
+        if !running {
+            jobs = diskJobs
+        } else {
+            let existingIDs = Set(jobs.map(\.id))
+            let waitingSources = Set(jobs.filter { $0.state == "Waiting" }.map(\.source))
+            for item in diskJobs where item.state == "Waiting" && !existingIDs.contains(item.id) && !waitingSources.contains(item.source) {
+                jobs.append(item)
+            }
+        }
     }
 
     func removeJob(_ id: UUID) {
@@ -1976,6 +1995,14 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         guard let action = AgentBridge.parseDeepLink(url) else { return }
         NSApplication.shared.activate(ignoringOtherApps: true)
         switch action {
+        case .startQueue:
+            reloadExternalQueueChanges()
+            section = .addMusic
+            addPane = .queue
+            if !running && jobs.contains(where: { $0.state == "Waiting" }) {
+                start()
+            }
+
         case .search(let query, let entity):
             section = .addMusic
             addPane = .search
