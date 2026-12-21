@@ -20,7 +20,7 @@ concurrency:
 jobs:
   macos-arm64:
     name: Test & Package (macOS Apple Silicon)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 6
     permissions:
       contents: write
@@ -32,9 +32,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .build
-          key: swift-macos26-${{ github.repository }}-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
+          key: swift-xcode27-${{ github.repository }}-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
           restore-keys: |
-            swift-macos26-${{ github.repository }}-${{ runner.os }}-arm64-
+            swift-xcode27-${{ github.repository }}-${{ runner.os }}-arm64-
 
       - name: Ensure FFmpeg is available
         env:
