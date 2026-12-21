@@ -664,6 +664,7 @@ private struct OverviewView: View {
                             if !info.boardName.isEmpty { StatBadge(title: "Hardware", value: info.boardName) }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(22)
                     .liquidGlassCard(cornerRadius: 22)
 
@@ -751,6 +752,7 @@ private struct OverviewView: View {
                         }
                         .padding(.top, 4)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(22)
                     .surfaceCard(cornerRadius: 20)
 
@@ -791,6 +793,7 @@ private struct OverviewView: View {
                                 .padding(.vertical, 2)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(22)
                         .surfaceCard(cornerRadius: 20)
                     }
@@ -839,9 +842,11 @@ private struct OverviewView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(22)
                     .surfaceCard(cornerRadius: 20)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(28)
             }
         } else {
@@ -888,6 +893,7 @@ private struct ListeningStatsCard: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(22)
         .surfaceCard(cornerRadius: 20)
     }
