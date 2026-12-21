@@ -67,11 +67,16 @@ struct MusicAppTrack: Identifiable, Equatable, Sendable {
     }
 
     static func makeDedupKey(artist: String, album: String, title: String) -> String {
-        "\(artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        let a = artist.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let al = album.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let t = title.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(a)|\(al)|\(t)"
     }
 
     static func makeLooseKey(artist: String, title: String) -> String {
-        "\(artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        let a = artist.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let t = title.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(a)|\(t)"
     }
 }
 
@@ -242,6 +247,96 @@ struct MusicBridgeSyncReport: Equatable, Sendable {
 enum MusicAppBridge {
     private static let appleVendorID = 0x05AC
     private static let drmProtectedExtensions: Set<String> = ["m4p", "movpkg"]
+    private static let supportedLocalExtensions: Set<String> = ["m4a", "mp3", "aac", "wav", "flac", "aif", "aiff"]
+    private static let trackPrefixRegex = try? NSRegularExpression(pattern: #"^(?:\d{1,2}-)?\d{1,3}(?:\s*-\s*|\s+)"#)
+
+    struct LocalArchiveIndex: Sendable {
+        var exact: [String: URL] = [:]
+        var loose: [String: URL] = [:]
+
+        func match(artist: String, albumArtist: String, album: String, title: String) -> URL? {
+            if !albumArtist.isEmpty {
+                let k = MusicAppBridge.archiveExactKey(artist: albumArtist, album: album, title: title)
+                if let url = exact[k] { return url }
+            }
+            let artistExact = MusicAppBridge.archiveExactKey(artist: artist, album: album, title: title)
+            if let url = exact[artistExact] { return url }
+
+            if !albumArtist.isEmpty {
+                let k = MusicAppBridge.archiveLooseKey(artist: albumArtist, title: title)
+                if let url = loose[k] { return url }
+            }
+            let artistLoose = MusicAppBridge.archiveLooseKey(artist: artist, title: title)
+            return loose[artistLoose]
+        }
+
+        func match(for track: MusicAppTrack) -> URL? {
+            match(artist: track.artist, albumArtist: track.albumArtist, album: track.album, title: track.title)
+        }
+    }
+
+    static func archiveExactKey(artist: String, album: String, title: String) -> String {
+        MusicAppTrack.makeDedupKey(
+            artist: Conversion.component(artist.precomposedStringWithCanonicalMapping),
+            album: Conversion.component(album.precomposedStringWithCanonicalMapping),
+            title: Conversion.component(title.precomposedStringWithCanonicalMapping)
+        )
+    }
+
+    static func archiveLooseKey(artist: String, title: String) -> String {
+        MusicAppTrack.makeLooseKey(
+            artist: Conversion.component(artist.precomposedStringWithCanonicalMapping),
+            title: Conversion.component(title.precomposedStringWithCanonicalMapping)
+        )
+    }
+
+    static func stripTrackNumberPrefix(_ stem: String) -> String {
+        let trimmed = stem.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = trackPrefixRegex else { return trimmed }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = regex.firstMatch(in: trimmed, range: range),
+              let swiftRange = Range(match.range, in: trimmed) else {
+            return trimmed
+        }
+        let remainder = trimmed[swiftRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? trimmed : remainder
+    }
+
+    static func indexLocalArchive(at archiveRoot: URL?) -> LocalArchiveIndex {
+        guard let root = archiveRoot else { return LocalArchiveIndex() }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+            return LocalArchiveIndex()
+        }
+        var index = LocalArchiveIndex()
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return index
+        }
+
+        for case let url as URL in enumerator {
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            let ext = url.pathExtension.lowercased()
+            guard supportedLocalExtensions.contains(ext) else { continue }
+
+            let albumDir = url.deletingLastPathComponent().lastPathComponent
+            let artistDir = url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+            let rawStem = url.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
+            let strippedStem = stripTrackNumberPrefix(rawStem)
+
+            let candidates = strippedStem == rawStem ? [rawStem] : [rawStem, strippedStem]
+            for candidate in candidates {
+                let exactKey = archiveExactKey(artist: artistDir, album: albumDir, title: candidate)
+                if index.exact[exactKey] == nil { index.exact[exactKey] = url }
+                let looseKey = archiveLooseKey(artist: artistDir, title: candidate)
+                if index.loose[looseKey] == nil { index.loose[looseKey] = url }
+            }
+        }
+        return index
+    }
 
     static func deviceKey(serialNumber: String, volumeURL: URL) -> String {
         let clean = serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -349,24 +444,25 @@ enum MusicAppBridge {
         }
     }
 
-    static func loadPlaylists() throws -> [MusicAppPlaylist] {
+    static func loadPlaylists(archiveRoot: URL? = nil) throws -> [MusicAppPlaylist] {
         let lib = try openITLibrary()
-        return extractPlaylists(from: lib)
+        let archiveIndex = indexLocalArchive(at: archiveRoot)
+        return extractPlaylists(from: lib, archiveIndex: archiveIndex)
     }
 
     static func loadAllTracks() throws -> [MusicAppTrack] {
         let lib = try openITLibrary()
-        return lib.allMediaItems.compactMap(mapMediaItem)
+        return lib.allMediaItems.compactMap { mapMediaItem($0) }
     }
 
-    private static func extractPlaylists(from lib: ITLibrary) -> [MusicAppPlaylist] {
+    private static func extractPlaylists(from lib: ITLibrary, archiveIndex: LocalArchiveIndex = LocalArchiveIndex()) -> [MusicAppPlaylist] {
         var result = [MusicAppPlaylist]()
         for pl in lib.allPlaylists {
             guard !pl.isMaster,
                   pl.isVisible,
                   pl.distinguishedKind != .kindMusic,
                   !pl.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let songs = pl.items.compactMap(mapMediaItem)
+            let songs = pl.items.compactMap { mapMediaItem($0, archiveIndex: archiveIndex) }
             guard !songs.isEmpty else { continue }
             let hexID = String(format: "%016llX", pl.persistentID.uint64Value)
             result.append(MusicAppPlaylist(id: hexID, name: pl.name, tracks: songs))
@@ -374,7 +470,7 @@ enum MusicAppBridge {
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private static func mapMediaItem(_ item: ITLibMediaItem) -> MusicAppTrack? {
+    private static func mapMediaItem(_ item: ITLibMediaItem, archiveIndex: LocalArchiveIndex = LocalArchiveIndex()) -> MusicAppTrack? {
         guard item.mediaKind == .kindSong else { return nil }
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
@@ -383,6 +479,8 @@ enum MusicAppBridge {
         let albumArtist = (item.album.albumArtist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let genre = item.genre.trimmingCharacters(in: .whitespacesAndNewlines)
         let hexID = String(format: "%016llX", item.persistentID.uint64Value)
+        let resolvedArtist = artist.isEmpty ? "Unknown Artist" : artist
+        let resolvedAlbum = album.isEmpty ? "Unknown Album" : album
 
         var validLocalURL: URL?
         if item.locationType == .file, let loc = item.location {
@@ -391,12 +489,20 @@ enum MusicAppBridge {
                 validLocalURL = loc
             }
         }
+        if validLocalURL == nil {
+            validLocalURL = archiveIndex.match(
+                artist: resolvedArtist,
+                albumArtist: albumArtist,
+                album: resolvedAlbum,
+                title: title
+            )
+        }
 
         return MusicAppTrack(
             id: hexID,
             title: title,
-            artist: artist.isEmpty ? "Unknown Artist" : artist,
-            album: album.isEmpty ? "Unknown Album" : album,
+            artist: resolvedArtist,
+            album: resolvedAlbum,
             albumArtist: albumArtist,
             genre: genre,
             year: item.year,
@@ -702,7 +808,7 @@ enum MusicAppBridge {
     ) throws -> MusicBridgeSyncReport {
         onProgress(MusicBridgeProgress(message: "Scanning iPod and Music.app libraries…", fraction: nil))
         let lib = try openITLibrary()
-        let musicTracks = lib.allMediaItems.compactMap(mapMediaItem)
+        let musicTracks = lib.allMediaItems.compactMap { mapMediaItem($0) }
         let musicPlaylists = extractPlaylists(from: lib)
         let ipodLib = try IPod.loadLibrary(from: volumeURL)
 

@@ -881,5 +881,72 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 12, total: 10), 1.0)
         XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: -1, total: 10), 0.0)
         XCTAssertEqual(MusicBridgeProgress.clampedFraction(completed: 0, total: 0), 1.0)
+
+        // Track number prefix stripping & local archive index (NFC/NFD + DRM skipping)
+        XCTAssertEqual(MusicAppBridge.stripTrackNumberPrefix("01-02 Song"), "Song")
+        XCTAssertEqual(MusicAppBridge.stripTrackNumberPrefix("01 Зі смертю під вінець"), "Зі смертю під вінець")
+        XCTAssertEqual(MusicAppBridge.stripTrackNumberPrefix("1984"), "1984")
+        XCTAssertEqual(MusicAppBridge.stripTrackNumberPrefix("21 Guns"), "Guns")
+
+        let archiveRoot = FileManager.default.temporaryDirectory.appendingPathComponent("gd-archive-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: archiveRoot) }
+        let fm = FileManager.default
+
+        let sashaDir = archiveRoot
+            .appendingPathComponent("Sasha Boole", isDirectory: true)
+            .appendingPathComponent("Зі смертю під вінець - Single".decomposedStringWithCanonicalMapping, isDirectory: true)
+        let potoyDir = archiveRoot
+            .appendingPathComponent("Artist X", isDirectory: true)
+            .appendingPathComponent("Album X", isDirectory: true)
+        let greenDir = archiveRoot
+            .appendingPathComponent("Green Day", isDirectory: true)
+            .appendingPathComponent("21st Century Breakdown", isDirectory: true)
+        do {
+            try fm.createDirectory(at: sashaDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: potoyDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: greenDir, withIntermediateDirectories: true)
+
+            let sashaFile = sashaDir.appendingPathComponent("01 Зі смертю під вінець.m4a".decomposedStringWithCanonicalMapping)
+            let potoyFile = potoyDir.appendingPathComponent("01-01 Потойбічний.m4a".decomposedStringWithCanonicalMapping)
+            let greenRawFile = greenDir.appendingPathComponent("21 Guns.m4a")
+            let greenPrefixedFile = greenDir.appendingPathComponent("01 21 Guns.m4a")
+            let drmFile = potoyDir.appendingPathComponent("02 Protected.m4p")
+            try Data("audio".utf8).write(to: sashaFile)
+            try Data("audio".utf8).write(to: potoyFile)
+            try Data("audio".utf8).write(to: greenRawFile)
+            try Data("drm".utf8).write(to: drmFile)
+
+            let archiveIdx = MusicAppBridge.indexLocalArchive(at: archiveRoot)
+            let nfcSashaMatch = archiveIdx.match(
+                artist: "Sasha Boole",
+                albumArtist: "",
+                album: "Зі смертю під вінець - Single".precomposedStringWithCanonicalMapping,
+                title: "Зі смертю під вінець".precomposedStringWithCanonicalMapping
+            )
+            XCTAssertTrue(nfcSashaMatch != nil)
+            XCTAssertEqual(nfcSashaMatch?.lastPathComponent.precomposedStringWithCanonicalMapping, "01 Зі смертю під вінець.m4a".precomposedStringWithCanonicalMapping)
+
+            let nfcPotoyMatch = archiveIdx.match(
+                artist: "Artist X",
+                albumArtist: "",
+                album: "Album X",
+                title: "Потойбічний".precomposedStringWithCanonicalMapping
+            )
+            XCTAssertTrue(nfcPotoyMatch != nil)
+            XCTAssertEqual(nfcPotoyMatch?.lastPathComponent.precomposedStringWithCanonicalMapping, "01-01 Потойбічний.m4a".precomposedStringWithCanonicalMapping)
+
+            // Raw stem preserves numeric-leading titles like "21 Guns"
+            XCTAssertTrue(archiveIdx.match(artist: "Green Day", albumArtist: "", album: "21st Century Breakdown", title: "21 Guns") != nil)
+            // And prefixed "01 21 Guns.m4a" also matches
+            try? fm.removeItem(at: greenRawFile)
+            try Data("audio".utf8).write(to: greenPrefixedFile)
+            let archiveIdx2 = MusicAppBridge.indexLocalArchive(at: archiveRoot)
+            XCTAssertTrue(archiveIdx2.match(artist: "Green Day", albumArtist: "", album: "21st Century Breakdown", title: "21 Guns") != nil)
+
+            // DRM-protected .m4p files are skipped
+            XCTAssertTrue(archiveIdx.match(artist: "Artist X", albumArtist: "", album: "Album X", title: "Protected") == nil)
+        } catch {
+            fatalError("Archive index test failed: \(error)")
+        }
     }
 }

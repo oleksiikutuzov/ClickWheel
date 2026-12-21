@@ -1712,11 +1712,43 @@ private struct PlaylistsView: View {
                 } else {
                     if let mpl = selectedMusicAppPlaylist {
                         let pinned = model.isPinned(mpl)
+                        let existingIPodPL = model.ipodVolume == nil ? nil : model.playlists.first {
+                            !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(mpl.name) == .orderedSame
+                        }
+                        let syncPlan: PlaylistSyncPlan? = model.ipodVolume == nil ? nil : MusicAppBridge.planPlaylistSync(
+                            musicTracks: mpl.tracks,
+                            existingIPodTracks: model.tracks,
+                            existingPlaylist: existingIPodPL
+                        )
+                        let isFullySynced = syncPlan.map { $0.missingOffsets.isEmpty && !$0.needsOrderUpdate } ?? false
+                        let needsOrderOnly = syncPlan.map { $0.missingOffsets.isEmpty && $0.needsOrderUpdate } ?? false
+                        let missingCount = syncPlan?.missingOffsets.count ?? mpl.tracks.count
+                        let onIPodCount = syncPlan?.existingTrackIDByOffset.count ?? 0
+                        let headerSubtitle: String = {
+                            guard let plan = syncPlan else {
+                                return "\(mpl.tracks.count) song\(mpl.tracks.count == 1 ? "" : "s") · \(mpl.localCount) local DRM-free · \(mpl.cloudCount) Apple Music cloud"
+                            }
+                            let localReadyCount = plan.missingOffsets.filter { mpl.tracks[$0].isLocalDRMFree }.count
+                            let cloudMissingCount = plan.missingOffsets.count - localReadyCount
+                            var parts = ["\(mpl.tracks.count) song\(mpl.tracks.count == 1 ? "" : "s")"]
+                            if isFullySynced {
+                                parts.append("All on iPod")
+                                if mpl.localCount > 0 { parts.append("\(mpl.localCount) saved on Mac") }
+                            } else if needsOrderOnly {
+                                parts.append("\(onIPodCount) on iPod")
+                                parts.append("Playlist order out of sync")
+                            } else {
+                                parts.append("\(onIPodCount) on iPod")
+                                if localReadyCount > 0 { parts.append("\(localReadyCount) local ready") }
+                                if cloudMissingCount > 0 { parts.append("\(cloudMissingCount) to download") }
+                            }
+                            return parts.joined(separator: " · ")
+                        }()
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 16) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(mpl.name).font(.title2.bold())
-                                    Text("\(mpl.tracks.count) songs · \(mpl.localCount) local DRM-free · \(mpl.cloudCount) Apple Music cloud")
+                                    Text(headerSubtitle)
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -1726,11 +1758,25 @@ private struct PlaylistsView: View {
                                     }
                                     .glassButton()
 
-                                    Button("Sync to iPod", systemImage: "ipod") {
-                                        model.syncMusicAppPlaylist(mpl)
+                                    if isFullySynced {
+                                        Button("Synced to iPod", systemImage: "checkmark.circle.fill") {}
+                                            .glassButton(prominent: false)
+                                            .disabled(true)
+                                            .help("All tracks and playlist order match your connected iPod.")
+                                    } else if needsOrderOnly {
+                                        Button("Update Playlist on iPod", systemImage: "ipod") {
+                                            model.syncMusicAppPlaylist(mpl)
+                                        }
+                                        .glassButton(prominent: true)
+                                        .disabled(model.running || model.ipodVolume == nil)
+                                    } else {
+                                        let syncLabel = (onIPodCount > 0 && missingCount > 0) ? "Sync \(missingCount) New to iPod" : "Sync to iPod"
+                                        Button(syncLabel, systemImage: "ipod") {
+                                            model.syncMusicAppPlaylist(mpl)
+                                        }
+                                        .glassButton(prominent: true)
+                                        .disabled(model.running || model.ipodVolume == nil)
                                     }
-                                    .glassButton(prominent: true)
-                                    .disabled(model.running || model.ipodVolume == nil)
                                 }
                             }
                             .padding(.horizontal, 22)
@@ -1739,12 +1785,25 @@ private struct PlaylistsView: View {
 
                             List {
                                 ForEach(Array(mpl.tracks.enumerated()), id: \.offset) { idx, mTrack in
+                                    let onIPod = syncPlan?.existingTrackIDByOffset[idx] != nil
                                     HStack(spacing: 14) {
                                         Text("\(idx + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
-                                        Image(systemName: mTrack.isLocalDRMFree ? "internaldrive" : "icloud.and.arrow.down")
-                                            .font(.caption)
-                                            .foregroundStyle(mTrack.isLocalDRMFree ? Color.green : Color.accentColor)
-                                            .help(mTrack.isLocalDRMFree ? "Local DRM-free file" : "Apple Music cloud track (fetched via gamdl)")
+                                        if onIPod {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.green)
+                                                .help(mTrack.isLocalDRMFree ? "On iPod & saved DRM-free on Mac" : "Already on iPod")
+                                        } else if mTrack.isLocalDRMFree {
+                                            Image(systemName: "internaldrive")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.teal)
+                                                .help("Local DRM-free file on Mac (ready to copy to iPod)")
+                                        } else {
+                                            Image(systemName: "icloud.and.arrow.down")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.accentColor)
+                                                .help("Apple Music cloud track (will download via gamdl on sync)")
+                                        }
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(mTrack.title).fontWeight(.medium)
                                             Text("\(mTrack.artist) · \(mTrack.album)").font(.caption).foregroundStyle(.secondary)

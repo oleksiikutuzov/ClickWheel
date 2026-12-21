@@ -1270,7 +1270,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     func reloadMusicAppPlaylists() {
         do {
-            musicAppPlaylists = try MusicAppBridge.loadPlaylists()
+            musicAppPlaylists = try MusicAppBridge.loadPlaylists(archiveRoot: output)
             if selectedMusicAppPlaylistID == nil || !musicAppPlaylists.contains(where: { $0.id == selectedMusicAppPlaylistID }) {
                 selectedMusicAppPlaylistID = musicAppPlaylists.first?.id
             }
@@ -1378,7 +1378,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 running = false
                 reloadIPodData()
                 if playlistSource == .musicApp || !musicAppPlaylists.isEmpty {
-                    musicAppPlaylists = (try? MusicAppBridge.loadPlaylists()) ?? musicAppPlaylists
+                    musicAppPlaylists = (try? MusicAppBridge.loadPlaylists(archiveRoot: output)) ?? musicAppPlaylists
                 }
                 if report.hasChanges || !silentIfUpToDate {
                     infoBanner = report.summaryBanner
@@ -1422,6 +1422,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             do {
                 let summary = try await performMusicAppPlaylistSync(mpl, on: vol)
                 reloadIPodData()
+                musicAppPlaylists = (try? MusicAppBridge.loadPlaylists(archiveRoot: output)) ?? musicAppPlaylists
                 infoBanner = summary
             } catch {
                 infoBanner = stopping ? "Music.app playlist sync cancelled." : ""
@@ -1436,7 +1437,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         running = true; stopping = false; message = ""
         Task {
             var syncedCount = 0
-            let allMusicPlaylists = (try? MusicAppBridge.loadPlaylists()) ?? []
+            let allMusicPlaylists = (try? MusicAppBridge.loadPlaylists(archiveRoot: output)) ?? []
             for idx in pinnedPlaylists.indices {
                 guard !stopping else { break }
                 let pin = pinnedPlaylists[idx]
