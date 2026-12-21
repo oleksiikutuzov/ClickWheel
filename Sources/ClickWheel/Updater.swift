@@ -73,7 +73,7 @@ enum Updater {
         if host == "github.com" {
             return url.path.lowercased().hasPrefix("/\(repoSlug.lowercased())/")
         }
-        return host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
+        return host.hasSuffix(".githubusercontent.com")
     }
 
     static func canSelfReplace(bundleURL: URL) -> Bool {
@@ -89,6 +89,9 @@ enum Updater {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: req)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            if http.statusCode == 404 {
+                throw updaterError("No public update feed found (HTTP 404). Make the GitHub repository public (with a published release) to enable OTA updates.")
+            }
             throw updaterError("Update server returned HTTP \(http.statusCode).")
         }
         return try JSONDecoder().decode(UpdateManifest.self, from: data)

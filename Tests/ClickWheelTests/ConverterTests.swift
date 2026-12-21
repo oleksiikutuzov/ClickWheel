@@ -1142,6 +1142,7 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://github.com/oleksiikutuzov/ClickWheel/releases/download/v1.3.0/ClickWheel-macOS-arm64.zip"))))
             XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://objects.githubusercontent.com/github-production-release-asset-2e65be/example"))))
             XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/example"))))
+            XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://github-releases.githubusercontent.com/example/asset"))))
             XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "http://github.com/oleksiikutuzov/ClickWheel/releases/download/v1.3.0/ClickWheel.zip"))))
             XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://github.com/attacker/ClickWheel/releases/download/v1.3.0/ClickWheel.zip"))))
             XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://evil.example/ClickWheel.zip"))))
