@@ -1751,17 +1751,22 @@ private struct ImportQueueView: View {
                         .glassButton(prominent: true)
                 }
             }
+            .frame(minHeight: 30)
 
-            switch model.addPane {
-            case .search:
-                CatalogSearchView(model: model)
-            case .aiDJ:
-                AIDiscoveryView(model: model)
-            case .queue:
-                TransferQueuePane(model: model)
+            Group {
+                switch model.addPane {
+                case .search:
+                    CatalogSearchView(model: model)
+                case .aiDJ:
+                    AIDiscoveryView(model: model)
+                case .queue:
+                    TransferQueuePane(model: model)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -1848,6 +1853,7 @@ private struct AIDiscoveryView: View {
                     systemImage: "sparkles",
                     description: Text("Describe what you're in the mood for above. GrooveDock reads your Click Wheel listening stats locally, verifies real releases on Apple Music, and can download & copy them straight onto your iPod.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack {
                     Text("\(model.aiPicks.count) verified picks not yet on your iPod")
@@ -1926,6 +1932,7 @@ private struct AIDiscoveryView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -1973,6 +1980,7 @@ private struct CatalogSearchView: View {
                     systemImage: "music.quarternote.3",
                     description: Text("Search any artist, album, or song above to preview tracks and send lossless 16-bit / 44.1 kHz ALAC straight to your iPod via gamdl.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -2040,6 +2048,7 @@ private struct CatalogSearchView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -2172,6 +2181,7 @@ private struct TransferQueuePane: View {
             }
             .padding(.top, 4)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
