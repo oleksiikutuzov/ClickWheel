@@ -16,6 +16,9 @@ Keep features focused and uncluttered—avoid bloated preference panes or unnece
 - `Sources/GrooveDock/IPod.swift` — Pure-`Foundation` stock iPod manager: `SysInfo` parser, binary `iTunesDB` reader/writer (`mhbd`, `mhsd`, `mhlt`, `mhit`, `mhod`, `mhlp`, `mhyp`, `mhip`, `mhla`, `mhia`), `Play Counts` & `OTGPlaylistInfo` merging, on-device metadata/rating/Sound Check/audiobook patching, playlist upsert, orphan/missing/album-link repair, 4G compatibility checks, listening stats, snapshots, track extraction, and `/Notes` + paginated Pocket Lyrics CRUD.
 - `Sources/GrooveDock/Gamdl.swift` — Pure-`Foundation` wrapper around `gamdl` (`rip` execution, Rich progress parser, Apple Music/iTunes catalog search, `.m3u`/`.m3u8` playlist parser, URL validation, `apple-auth.json` check, and `.command` Terminal launcher for `gamdl auth`).
 - `Sources/GrooveDock/Converter.swift` — Pure-`Foundation` `ffmpeg` / `ffprobe` discovery, stream probing, `ebur128` / `iTunNORM` / ReplayGain Sound Check loudness calculation, transcoding (`ipod` 16-bit/44.1 kHz stereo ALAC, `alac`, `aac`), and collision-safe output naming.
+- `Sources/GrooveDock/AgentBridge.swift` — Pure-`Foundation` headless CLI (`status`, `library`, `search`, `download`, `enqueue`), JSON-RPC 2.0 MCP `stdio` server (`--mcp`), and `groovedock://` deep-link parser/builder.
+- `scripts/groovedock` — Convenience CLI wrapper forwarding to `dist/GrooveDock.app/Contents/MacOS/GrooveDock`.
+- `.github/workflows/ci.yml` — Quota-safe macOS arm64 test, build, artifact, and tag-release workflow.
 - `Tests/GrooveDockTests/ConverterTests.swift` — End-to-end test harness compiled directly with `swiftc`.
 - `scripts/icon.swift` — In-process CoreGraphics/AppKit generator producing the Liquid Glass `AppIcon.icns` without relying on `iconutil`.
 - `scripts/build.sh` — Builds release binary, generates `AppIcon.icns`, assembles `dist/GrooveDock.app`, and applies an ad-hoc signature.
@@ -35,10 +38,10 @@ Always run both scripts after modifying code or icon assets:
 
 ## Toolchain & UI Rules
 
-1. **Keep Core Modules Pure `Foundation`:** `Converter.swift`, `Gamdl.swift`, and `IPod.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
-2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack the `SwiftUIMacros` compiler plugin (`external macro implementation type 'SwiftUIMacros.StateMacro' could not be found`). Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`.
-3. **Liquid Glass Design System (`#available(macOS 26.0, *)`):**
-   - Keep `Package.swift` targeting `.macOS(.v14)` and guard native Liquid Glass APIs (`Glass.regular`, `.glassEffect(...)`, `GlassEffectContainer`, `.buttonStyle(.glass)`, `.buttonStyle(.glassProminent)`) behind `#available(macOS 26.0, *)` with clean material/bordered fallbacks.
+1. **Keep Core Modules Pure `Foundation`:** `Converter.swift`, `Gamdl.swift`, `IPod.swift`, and `AgentBridge.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
+2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack the `SwiftUIMacros` compiler plugin (`external macro implementation type 'SwiftUIMacros.StateMacro' could not be found`). Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`. Note: `@main` is a built-in Swift language attribute (not a macro plugin) and is used on `GrooveDockEntry`.
+3. **Liquid Glass Design System (`#if compiler(>=6.2)` + `#available(macOS 26.0, *)`):**
+   - Keep `Package.swift` targeting `.macOS(.v14)` and guard native Liquid Glass APIs (`Glass.regular`, `.glassEffect(...)`, `GlassEffectContainer`, `.buttonStyle(.glass)`, `.buttonStyle(.glassProminent)`) behind `#if compiler(>=6.2)` and `#available(macOS 26.0, *)` so older CI SDKs (`macos-15` / Xcode 16) compile cleanly alongside macOS 26+.
    - Apply Liquid Glass to **navigation chrome, floating status/Now Playing bars (`.safeAreaInset`), and interactive controls**—never stack glass-on-glass inside dense tables or content lists (use `.surfaceCard()` for content containers).
    - `scripts/icon.swift` writes multi-resolution `.icns` directly via `CGImageDestination` (`UTType.icns`) because `iconutil` requires `com.apple.iconservices` XPC access that fails in restricted sandboxes.
 

@@ -1,0 +1,8 @@
+#!/bin/zsh
+set -eu
+ROOT="${0:A:h:h}"
+BIN="$ROOT/dist/GrooveDock.app/Contents/MacOS/GrooveDock"
+if [[ ! -x "$BIN" ]]; then
+  "$ROOT/scripts/build.sh" >&2
+fi
+exec "$BIN" "$@"

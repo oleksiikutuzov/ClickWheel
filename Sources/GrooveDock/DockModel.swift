@@ -80,6 +80,7 @@ struct Job: Identifiable {
     let id = UUID()
     let source: URL
     var customTitle: String?
+    var targetPlaylist: String?
     var state = "Waiting"
     var progress: Double?
     var status = ""
@@ -1405,6 +1406,53 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         } catch { message = error.localizedDescription }
     }
 
+    func handleDeepLink(_ url: URL) {
+        guard let action = AgentBridge.parseDeepLink(url) else { return }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        switch action {
+        case .search(let query, let entity):
+            section = .addMusic
+            addPane = .search
+            catalogEntity = entity
+            catalogQuery = query
+            performCatalogSearch()
+
+        case .enqueue(let urls, let queries, let entity, let playlistName, let autostart):
+            section = .addMusic
+            addPane = .queue
+            for u in urls where !jobs.contains(where: { $0.source == u && $0.state == "Waiting" }) {
+                jobs.append(Job(source: u, targetPlaylist: playlistName))
+            }
+            if queries.isEmpty {
+                if autostart && !running && jobs.contains(where: { $0.state == "Waiting" }) {
+                    start()
+                }
+            } else {
+                infoBanner = "Resolving \(queries.count) catalog recommendation\(queries.count == 1 ? "" : "s")…"
+                Task {
+                    var resolvedCount = 0
+                    for q in queries {
+                        if let best = (try? await Gamdl.searchCatalog(term: q, entity: entity, limit: 3))?.first {
+                            if !jobs.contains(where: { $0.source == best.appleMusicURL && $0.state == "Waiting" }) {
+                                let label = best.kind == .album ? "\(best.title) — \(best.artist) (Album)" : "\(best.title) — \(best.artist)"
+                                jobs.append(Job(source: best.appleMusicURL, customTitle: label, targetPlaylist: playlistName))
+                                resolvedCount += 1
+                            }
+                        }
+                    }
+                    if resolvedCount > 0 {
+                        infoBanner = "Added \(resolvedCount) recommended item\(resolvedCount == 1 ? "" : "s") to queue."
+                    } else if urls.isEmpty {
+                        message = "No Apple Music catalog matches found for: \(queries.joined(separator: ", "))"
+                    }
+                    if autostart && !running && jobs.contains(where: { $0.state == "Waiting" }) {
+                        start()
+                    }
+                }
+            }
+        }
+    }
+
     func signInGamdl(again: Bool = false) {
         guard let gamdl = Gamdl.discover() else { message = "Gamdl is not installed. Install it with 'pipx install gamdl'."; return }
         do { NSWorkspace.shared.open(try Gamdl.authScript(executable: gamdl, signInAgain: again)); message = "" }
@@ -1564,6 +1612,14 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                         }
 
                         var syncedPlaylistNames = [String]()
+                        if let explicitPL = jobs[index].targetPlaylist, !explicitPL.isEmpty, !synced.trackIDs.isEmpty {
+                            let lib = try? IPod.loadLibrary(from: vol)
+                            let existing = lib?.playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(explicitPL) == .orderedSame }
+                            var merged = existing?.trackIDs ?? []
+                            for tid in synced.trackIDs where !merged.contains(tid) { merged.append(tid) }
+                            _ = try? IPod.upsertPlaylist(name: explicitPL, trackIDs: merged, on: vol)
+                            syncedPlaylistNames.append(explicitPL)
+                        }
                         for m3u in discoveredM3Us {
                             let orderedIDs = m3u.trackURLs.compactMap { url -> UInt32? in
                                 guard let idx = sourceIndexByPath[url.standardizedFileURL.path.lowercased()],

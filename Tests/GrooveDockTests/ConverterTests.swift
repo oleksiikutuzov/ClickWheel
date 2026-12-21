@@ -14,7 +14,9 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testGamdlWrapper()
         try await tests.testCatalogM3UAndSoundCheck()
         try await tests.testIPodSyncAndDatabase()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, stock iPod iTunesDB sync")
+        try await tests.testDatabaseEdgeCasesAndUnicode()
+        try await tests.testAgentConnectorAndMCP()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP connector")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -392,5 +394,206 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertTrue(exportedLyrics[0].content.contains("ipod:music?song="))
         XCTAssertTrue(exportedLyrics[0].content.contains("Next Page"))
         XCTAssertEqual(IPod.listNotes(on: fakeIPod).count, exportedLyrics.count)
+    }
+
+    func testDatabaseEdgeCasesAndUnicode() async throws {
+        // Sound Check clamping & silence edge cases
+        XCTAssertEqual(SoundCheck.fromLUFS(-75.0), 0)
+        XCTAssertEqual(SoundCheck.fromGainDB(40.0), SoundCheck.fromGainDB(24.0))
+        XCTAssertEqual(SoundCheck.fromGainDB(-40.0), SoundCheck.fromGainDB(-24.0))
+
+        let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
+        let ffprobe = try XCTUnwrap(Conversion.discover("ffprobe"))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fakeIPod = root.appendingPathComponent("EdgePod")
+        try FileManager.default.createDirectory(at: fakeIPod, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Odd-length Unicode / CJK / Emoji strings to verify unaligned 2-byte UTF-16LE mhod boundaries
+        let unicodeTrack = root.appendingPathComponent("unicode.m4a")
+        _ = try await CommandRunner().run(ffmpeg, [
+            "-v", "error", "-f", "lavfi", "-i", "sine=frequency=523:duration=1",
+            "-c:a", "alac", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16p",
+            "-metadata", "artist=坂本龍一 & Björk",
+            "-metadata", "album=音楽 — No. 9 🎧",
+            "-metadata", "title=Merry Christmas",
+            unicodeTrack.path
+        ])
+        let uInfo = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", unicodeTrack.path]).stdout)
+        _ = try IPod.push(files: [(unicodeTrack, uInfo)], to: fakeIPod, initializeIfNeeded: true)
+
+        // Append mhsd type=4 (mhla Album List) + unknown mhsd type=5 section to simulate macOS AMPDevicesAgent DB
+        let dbURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB")
+        var dbData = try Data(contentsOf: dbURL)
+        func put32(_ d: inout Data, _ v: UInt32) {
+            d.append(contentsOf: [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)])
+        }
+        func write32(_ d: inout Data, _ v: UInt32, at o: Int) {
+            d[o] = UInt8(v & 0xff); d[o + 1] = UInt8((v >> 8) & 0xff); d[o + 2] = UInt8((v >> 16) & 0xff); d[o + 3] = UInt8((v >> 24) & 0xff)
+        }
+        var mhla = Data("mhla".utf8)
+        put32(&mhla, 92); put32(&mhla, 0); mhla.append(Data(repeating: 0, count: 80))
+        var mhsd4 = Data("mhsd".utf8)
+        put32(&mhsd4, 96); put32(&mhsd4, UInt32(96 + mhla.count)); put32(&mhsd4, 4)
+        mhsd4.append(Data(repeating: 0, count: 80)); mhsd4.append(mhla)
+
+        let customPayload = Data("CUSTOM_SMART_PAYLOAD_1234".utf8)
+        var mhsd5 = Data("mhsd".utf8)
+        put32(&mhsd5, 96); put32(&mhsd5, UInt32(96 + customPayload.count)); put32(&mhsd5, 5)
+        mhsd5.append(Data(repeating: 0, count: 80)); mhsd5.append(customPayload)
+
+        let oldSections = UInt32(dbData[20]) | (UInt32(dbData[21]) << 8) | (UInt32(dbData[22]) << 16) | (UInt32(dbData[23]) << 24)
+        dbData.append(mhsd4)
+        dbData.append(mhsd5)
+        write32(&dbData, oldSections + 2, at: 20)
+        write32(&dbData, UInt32(dbData.count), at: 8)
+        try dbData.write(to: dbURL)
+
+        // Initially track has album_id == 0 while mhla exists -> unlinkedAlbumTracks == 1
+        let preRepairHealth = try IPod.scanHealth(on: fakeIPod)
+        XCTAssertEqual(preRepairHealth.unlinkedAlbumTracks, 1)
+
+        // Editing metadata relinks mhla automatically AND preserves unknown mhsd type=5 bytes!
+        let initialLib = try IPod.loadLibrary(from: fakeIPod)
+        XCTAssertEqual(initialLib.tracks[0].artist, "坂本龍一 & Björk")
+        _ = try IPod.updateTracksMetadata(
+            ids: [initialLib.tracks[0].id],
+            patch: IPodTrackMetadataPatch(album: "Async (Remastered 🎹)"),
+            on: fakeIPod
+        )
+        let postEditHealth = try IPod.scanHealth(on: fakeIPod)
+        XCTAssertEqual(postEditHealth.unlinkedAlbumTracks, 0)
+        let postEditLib = try IPod.loadLibrary(from: fakeIPod)
+        XCTAssertEqual(postEditLib.tracks[0].album, "Async (Remastered 🎹)")
+        let rewrittenBytes = try Data(contentsOf: dbURL)
+        XCTAssertTrue(rewrittenBytes.range(of: customPayload) != nil)
+
+        // Corrupt / truncated Play Counts and out-of-bounds OTG indices must be ignored safely
+        let itunesDir = fakeIPod.appendingPathComponent("iPod_Control/iTunes")
+        try Data("mhdp_truncated".utf8).write(to: itunesDir.appendingPathComponent("Play Counts"))
+        var badOTG = Data("mhpo".utf8)
+        put32(&badOTG, 20); put32(&badOTG, 4); put32(&badOTG, 1); put32(&badOTG, 0); put32(&badOTG, 9999)
+        try badOTG.write(to: itunesDir.appendingPathComponent("OTGPlaylistInfo"))
+        let safeSync = try IPod.syncPlayCountsAndOTG(on: fakeIPod)
+        XCTAssertEqual(safeSync.updatedTracks, 0)
+        XCTAssertEqual(safeSync.savedOTGPlaylists, 0)
+    }
+
+    func testAgentConnectorAndMCP() async throws {
+        // GUI LaunchServices flags must NOT trigger headless mode
+        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["/Applications/GrooveDock.app/Contents/MacOS/GrooveDock"]))
+        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "-NSDocumentRevisionsDebugMode", "YES"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "status"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "--mcp"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "download", "Daft Punk"]))
+
+        // Deep link builder & parser round-trips
+        let sampleURL = try XCTUnwrap(URL(string: "https://music.apple.com/us/album/discovery/697194953"))
+        let built = try XCTUnwrap(AgentBridge.makeEnqueueDeepLink(
+            urls: [sampleURL],
+            queries: ["Boards of Canada - Music Has the Right to Children"],
+            entity: .album,
+            playlistName: "Agent Picks",
+            autostart: true
+        ))
+        XCTAssertEqual(
+            AgentBridge.parseDeepLink(built),
+            .enqueue(
+                urls: [sampleURL],
+                queries: ["Boards of Canada - Music Has the Right to Children"],
+                entity: .album,
+                playlistName: "Agent Picks",
+                autostart: true
+            )
+        )
+        let searchLink = try XCTUnwrap(URL(string: "groovedock://search?q=Aphex+Twin&type=song"))
+        XCTAssertEqual(AgentBridge.parseDeepLink(searchLink), .search(query: "Aphex Twin", entity: .song))
+        XCTAssertEqual(AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "https://example.com"))), nil)
+
+        // End-to-end AgentBridge.downloadAndSync (local hi-res FLAC -> 16-bit/44.1kHz ALAC + Sound Check -> iPod + playlist)
+        let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fakeIPod = root.appendingPathComponent("AgentPod")
+        let outDir = root.appendingPathComponent("MacOut")
+        try FileManager.default.createDirectory(at: fakeIPod, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try IPod.push(files: [], to: fakeIPod, initializeIfNeeded: true)
+
+        let hiResFlac = root.appendingPathComponent("recommended.flac")
+        _ = try await CommandRunner().run(ffmpeg, [
+            "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-ar", "96000",
+            "-metadata", "artist=Boards of Canada",
+            "-metadata", "album=Geogaddi",
+            "-metadata", "title=Music Is Math",
+            hiResFlac.path
+        ])
+
+        let syncPayload = try await AgentBridge.downloadAndSync(
+            inputs: [hiResFlac.path],
+            preset: .ipod,
+            outputRoot: outDir,
+            volumeURL: fakeIPod,
+            pushToIPod: true,
+            playlistName: "Recommended",
+            soundCheck: true,
+            overwrite: false
+        )
+        XCTAssertEqual(syncPayload["trackCount"] as? Int, 1)
+        let ipodDict = try XCTUnwrap(syncPayload["ipod"] as? [String: Any])
+        XCTAssertEqual(ipodDict["pushed"] as? Bool, true)
+        XCTAssertEqual(ipodDict["added"] as? Int, 1)
+        XCTAssertEqual(ipodDict["syncedPlaylists"] as? [String], ["Recommended"])
+
+        let libPayload = try AgentBridge.libraryPayload(volumeURL: fakeIPod, query: "Boards")
+        XCTAssertEqual(libPayload["matchedCount"] as? Int, 1)
+
+        // MCP JSON-RPC 2.0 protocol verification
+        let initReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": ["protocolVersion": "2024-11-05"]
+        ]))
+        let initResult = try XCTUnwrap(initReply["result"] as? [String: Any])
+        XCTAssertEqual(initResult["protocolVersion"] as? String, "2024-11-05")
+
+        // Notifications without 'id' must produce no response
+        let notifReply = await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        ])
+        XCTAssertTrue(notifReply == nil)
+
+        let listReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list"
+        ]))
+        let toolsList = try XCTUnwrap((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        XCTAssertEqual(toolsList.count, 5)
+
+        let callReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": [
+                "name": "ipod_status",
+                "arguments": ["volume_path": fakeIPod.path]
+            ]
+        ]))
+        let callResult = try XCTUnwrap(callReply["result"] as? [String: Any])
+        XCTAssertEqual(callResult["isError"] as? Bool, false)
+        let contentArr = try XCTUnwrap(callResult["content"] as? [[String: Any]])
+        let jsonText = try XCTUnwrap(contentArr.first?["text"] as? String)
+        XCTAssertTrue(jsonText.contains("\"connected\" : true"))
+        XCTAssertTrue(jsonText.contains("Boards of Canada"))
+
+        let unknownReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "nonexistent/method"
+        ]))
+        XCTAssertNotEqual(unknownReply["error"] as? [String: Any] == nil, true)
     }
 }
