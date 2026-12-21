@@ -32,9 +32,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .build
-          key: swift-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
+          key: swift-v2-${{ github.repository }}-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
           restore-keys: |
-            swift-${{ runner.os }}-arm64-
+            swift-v2-${{ github.repository }}-${{ runner.os }}-arm64-
 
       - name: Ensure FFmpeg is available
         env:
@@ -47,7 +47,9 @@ jobs:
           ffmpeg -version | head -n 1
 
       - name: Run Core & iTunesDB Test Suite
-        run: ./scripts/test.sh
+        run: |
+          rm -rf .build/module-cache
+          ./scripts/test.sh
 
       - name: Build & Sign ClickWheel.app
         run: ./scripts/build.sh
