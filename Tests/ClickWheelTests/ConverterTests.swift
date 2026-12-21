@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") { precondition(a == b, "Expected equal: \(a) vs \(b) \(message)") }
 func XCTAssertNotEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a != b) }
@@ -1130,6 +1131,78 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             let legacySnaps = IPod.listSnapshots(on: legacyIPod)
             XCTAssertEqual(legacySnaps.count, 1)
             XCTAssertEqual(legacySnaps[0].url.lastPathComponent, "iTunesDB.groovedock.bak")
+
+            // Updater: version comparison, URL allowlist, self-replace checks, manifest round-trip & Ed25519 verification
+            XCTAssertTrue(Updater.isNewer(remoteVersion: "1.3.0", remoteBuild: 4, currentVersion: "1.2.0", currentBuild: 3))
+            XCTAssertTrue(Updater.isNewer(remoteVersion: "1.10.0", remoteBuild: 1, currentVersion: "1.9.0", currentBuild: 99))
+            XCTAssertTrue(Updater.isNewer(remoteVersion: "v1.2.0", remoteBuild: 4, currentVersion: "1.2.0", currentBuild: 3))
+            XCTAssertTrue(!Updater.isNewer(remoteVersion: "1.2.0", remoteBuild: 3, currentVersion: "1.2.0", currentBuild: 3))
+            XCTAssertTrue(!Updater.isNewer(remoteVersion: "1.1.9", remoteBuild: 99, currentVersion: "1.2.0", currentBuild: 3))
+
+            XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://github.com/oleksiikutuzov/ClickWheel/releases/download/v1.3.0/ClickWheel-macOS-arm64.zip"))))
+            XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://objects.githubusercontent.com/github-production-release-asset-2e65be/example"))))
+            XCTAssertTrue(Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/example"))))
+            XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "http://github.com/oleksiikutuzov/ClickWheel/releases/download/v1.3.0/ClickWheel.zip"))))
+            XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://github.com/attacker/ClickWheel/releases/download/v1.3.0/ClickWheel.zip"))))
+            XCTAssertTrue(!Updater.isAllowedDownloadURL(try XCTUnwrap(URL(string: "https://evil.example/ClickWheel.zip"))))
+
+            XCTAssertTrue(!Updater.canSelfReplace(bundleURL: URL(fileURLWithPath: "/private/var/folders/xx/T/AppTranslocation/123/d/ClickWheel.app")))
+            XCTAssertTrue(!Updater.canSelfReplace(bundleURL: archiveRoot.appendingPathComponent("NotAnApp")))
+            let fakeWritableApp = archiveRoot.appendingPathComponent("ClickWheel.app")
+            XCTAssertTrue(Updater.canSelfReplace(bundleURL: fakeWritableApp))
+
+            let fakeZip = archiveRoot.appendingPathComponent("ClickWheel-test.zip")
+            try Data("fake-zip-payload-v1.3.0".utf8).write(to: fakeZip)
+            let hash = try Updater.sha256Hex(of: fakeZip)
+            let privKey = Curve25519.Signing.PrivateKey()
+            let pubKeyB64 = privKey.publicKey.rawRepresentation.base64EncodedString()
+            let otherPubB64 = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+
+            var manifest = UpdateManifest(
+                version: "1.3.0",
+                build: 4,
+                downloadURL: "https://github.com/oleksiikutuzov/ClickWheel/releases/download/v1.3.0/ClickWheel-macOS-arm64.zip",
+                releaseNotesURL: "https://github.com/oleksiikutuzov/ClickWheel/releases/tag/v1.3.0",
+                sha256: hash,
+                signature: nil
+            )
+            let sig = try privKey.signature(for: Data(manifest.canonicalPayload.utf8)).base64EncodedString()
+            manifest.signature = sig
+
+            // JSON round-trip
+            let encodedManifest = try JSONEncoder().encode(manifest)
+            let decodedManifest = try JSONDecoder().decode(UpdateManifest.self, from: encodedManifest)
+            XCTAssertEqual(decodedManifest, manifest)
+
+            // Valid archive + valid signature passes
+            try Updater.verifyUpdateArchive(at: fakeZip, manifest: decodedManifest, publicKeyBase64: pubKeyB64)
+            // Unsigned check (when no publicKeyBase64 configured) still validates SHA-256
+            try Updater.verifyUpdateArchive(at: fakeZip, manifest: decodedManifest, publicKeyBase64: "")
+
+            // Missing signature fails when publicKeyBase64 is set
+            var unsignedManifest = decodedManifest
+            unsignedManifest.signature = nil
+            var threwMissingSig = false
+            do { try Updater.verifyUpdateArchive(at: fakeZip, manifest: unsignedManifest, publicKeyBase64: pubKeyB64) } catch { threwMissingSig = true }
+            XCTAssertTrue(threwMissingSig)
+
+            // Wrong public key fails
+            var threwWrongKey = false
+            do { try Updater.verifyUpdateArchive(at: fakeZip, manifest: decodedManifest, publicKeyBase64: otherPubB64) } catch { threwWrongKey = true }
+            XCTAssertTrue(threwWrongKey)
+
+            // Tampered version fails signature verification
+            var tamperedVersion = decodedManifest
+            tamperedVersion.version = "9.9.9"
+            var threwTamperedVersion = false
+            do { try Updater.verifyUpdateArchive(at: fakeZip, manifest: tamperedVersion, publicKeyBase64: pubKeyB64) } catch { threwTamperedVersion = true }
+            XCTAssertTrue(threwTamperedVersion)
+
+            // Tampered archive bytes fails SHA-256 check
+            try Data("corrupted-bytes".utf8).write(to: fakeZip)
+            var threwBadHash = false
+            do { try Updater.verifyUpdateArchive(at: fakeZip, manifest: decodedManifest, publicKeyBase64: pubKeyB64) } catch { threwBadHash = true }
+            XCTAssertTrue(threwBadHash)
         } catch {
             fatalError("Archive index test failed: \(error)")
         }
