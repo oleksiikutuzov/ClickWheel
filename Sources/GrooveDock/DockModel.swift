@@ -1069,9 +1069,22 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         jobs.filter { $0.state == "Completed" && !$0.pushedToIPod && !$0.convertedFiles.isEmpty }.count
     }
 
+    func queueJob(for item: CatalogItem) -> Job? {
+        jobs.last { job in
+            job.source == item.appleMusicURL || Gamdl.canonicalCatalogKey(for: job.source) == item.id
+        }
+    }
+
     func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool, playlistName: String? = nil) {
         let label = item.kind == .album ? "\(item.title) — \(item.artist) (Album)" : "\(item.title) — \(item.artist)"
-        if !jobs.contains(where: { $0.source == item.appleMusicURL && $0.state == "Waiting" }) {
+        let alreadyActive = jobs.contains { job in
+            let sameItem = job.source == item.appleMusicURL || Gamdl.canonicalCatalogKey(for: job.source) == item.id
+            guard sameItem else { return false }
+            if ["Failed", "Cancelled"].contains(job.state) { return false }
+            if job.state == "Completed" { return !overwrite && !startImmediately }
+            return true
+        }
+        if !alreadyActive {
             jobs.append(Job(source: item.appleMusicURL, customTitle: label, targetPlaylist: playlistName))
             persistQueue()
         }

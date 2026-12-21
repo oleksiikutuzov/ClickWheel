@@ -86,6 +86,35 @@ private extension View {
         }
         #endif
     }
+
+    @ViewBuilder
+    func liquidGlassTabs() -> some View {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            self.pickerStyle(.tabs)
+                .labelsHidden()
+        } else {
+            self.pickerStyle(.segmented)
+                .labelsHidden()
+        }
+        #else
+        self.pickerStyle(.segmented)
+            .labelsHidden()
+        #endif
+    }
+
+    @ViewBuilder
+    func liquidScrollEdge() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .vertical)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
 }
 
 private struct LiquidGlassBar<Content: View>: View {
@@ -315,27 +344,33 @@ struct ContentView: View {
             .navigationTitle(model.section.rawValue)
             .navigationSubtitle(subtitleText)
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    switch model.section {
-                    case .overview:
-                        if model.deviceInfo != nil {
+                switch model.section {
+                case .overview:
+                    if model.deviceInfo != nil {
+                        ToolbarItemGroup(placement: .primaryAction) {
                             Button("Push Files…", systemImage: "square.and.arrow.down", action: model.pushExistingFilesToIPod)
                                 .disabled(model.running)
                             Button("Select Volume…", systemImage: "externaldrive", action: model.chooseIPod)
                                 .disabled(model.running)
+                        }
+                        ToolbarItem(placement: .primaryAction) {
                             Button("Eject", systemImage: "eject.fill", action: model.ejectIPod)
                                 .disabled(model.running)
                         }
-                    case .library:
-                        if model.ipodVolume != nil {
+                    }
+                case .library:
+                    if model.ipodVolume != nil {
+                        ToolbarItem(placement: .principal) {
                             Picker("View", selection: $model.libraryViewMode) {
                                 ForEach(LibraryViewMode.allCases) { mode in
                                     Label(mode.rawValue, systemImage: mode.icon).tag(mode)
                                 }
                             }
-                            .pickerStyle(.segmented)
+                            .liquidGlassTabs()
                             .onChange(of: model.libraryViewMode) { _, _ in model.selectedAlbumKey = nil }
+                        }
 
+                        ToolbarItem(placement: .primaryAction) {
                             Menu {
                                 Picker("Filter", selection: $model.libraryFilter) {
                                     ForEach(LibraryFilter.allCases) { Text($0.rawValue).tag($0) }
@@ -350,7 +385,9 @@ struct ContentView: View {
                                     systemImage: model.libraryFilter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
                                 )
                             }
+                        }
 
+                        ToolbarItemGroup(placement: .primaryAction) {
                             if !model.selectedTrackIDs.isEmpty {
                                 Button("Edit Tags…", systemImage: "tag") {
                                     model.openTagEditor(for: model.selectedTrackIDs)
@@ -367,30 +404,37 @@ struct ContentView: View {
                                    systemImage: "square.and.arrow.up") {
                                 model.extractTracksToMac()
                             }.disabled(model.running || model.tracks.isEmpty)
-                            if !model.selectedTrackIDs.isEmpty {
+                        }
+
+                        if !model.selectedTrackIDs.isEmpty {
+                            ToolbarItem(placement: .primaryAction) {
                                 Button("Delete", systemImage: "trash", role: .destructive) {
                                     model.deleteTracksFromIPod(model.selectedTrackIDs)
                                 }.disabled(model.running)
                             }
                         }
-                    case .playlists:
-                        if model.ipodVolume != nil {
+                    }
+                case .playlists:
+                    if model.ipodVolume != nil {
+                        ToolbarItem(placement: .primaryAction) {
                             Button("AI Crate Digger…", systemImage: "sparkles") {
                                 model.showCrateDiggerSheet = true
                             }
                             .disabled(model.running || model.aiGenerating || model.tracks.isEmpty)
-
+                        }
+                        ToolbarItemGroup(placement: .primaryAction) {
                             if !model.pinnedPlaylists.isEmpty {
                                 Button("Sync Pinned (\(model.pinnedPlaylists.count))", systemImage: "pin.fill") {
                                     model.syncPinnedPlaylistsNow(silentIfUpToDate: false)
                                 }
                                 .disabled(model.running)
                             }
-
                             Button("Import M3U…", systemImage: "square.and.arrow.down", action: model.importM3UPlaylist)
                                 .disabled(model.running)
                         }
-                    case .addMusic:
+                    }
+                case .addMusic:
+                    ToolbarItem(placement: .primaryAction) {
                         if model.gamdlAuthenticated {
                             Menu {
                                 Button("Sign In Again…") { model.signInGamdl(again: true) }
@@ -403,14 +447,18 @@ struct ContentView: View {
                                 model.signInGamdl()
                             }.disabled(model.running)
                         }
+                    }
+                    ToolbarItemGroup(placement: .primaryAction) {
                         if model.ipodVolume != nil {
                             Button("Push Files…", systemImage: "ipod", action: model.pushExistingFilesToIPod)
                                 .disabled(model.running)
                         }
                         Button("Add Audio…", systemImage: "plus", action: model.addFiles)
                             .keyboardShortcut("o")
-                    case .notes:
-                        if model.ipodVolume != nil {
+                    }
+                case .notes:
+                    if model.ipodVolume != nil {
+                        ToolbarItem(placement: .primaryAction) {
                             Button("Generate Pocket Lyrics", systemImage: "music.mic") {
                                 model.exportPocketLyricsToNotes(for: model.tracks)
                             }.disabled(model.running || model.tracks.isEmpty)
@@ -849,6 +897,7 @@ private struct OverviewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(28)
             }
+            .liquidScrollEdge()
         } else {
             NoIPodView(model: model)
         }
@@ -1173,6 +1222,7 @@ private struct AlbumBrowserContainer: View {
                     }
                     .padding(28)
                 }
+                .liquidScrollEdge()
             }
         }
     }
@@ -1191,7 +1241,7 @@ private struct AlbumDetailView: View {
                     Label("All Albums", systemImage: "chevron.left")
                         .font(.callout.weight(.medium))
                 }
-                .buttonStyle(.borderless)
+                .glassButton()
 
                 HStack(alignment: .center, spacing: 20) {
                     ArtworkThumbnail(
@@ -1471,13 +1521,13 @@ private struct PlaylistsView: View {
         } else {
             HSplitView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Picker("", selection: $model.playlistSource) {
-                        ForEach(PlaylistSidebarSource.allCases) { src in
-                            Text(src.rawValue).tag(src)
-                        }
+                    Picker("Source", selection: $model.playlistSource) {
+                        Label("iPod", systemImage: "ipod").tag(PlaylistSidebarSource.ipod)
+                        Label("Music.app", systemImage: "music.note.house").tag(PlaylistSidebarSource.musicApp)
                     }
-                    .pickerStyle(.segmented)
+                    .liquidGlassTabs()
                     .padding(12)
+                    .frame(maxWidth: .infinity)
                     .onChange(of: model.playlistSource) { _, newSrc in
                         if newSrc == .musicApp && model.musicAppPlaylists.isEmpty {
                             model.reloadMusicAppPlaylists()
@@ -1731,27 +1781,61 @@ private struct CrateDiggerSheet: View {
 
 // MARK: - 4. Add & Download (Apple Music Search + On-Device AI DJ + Transfer Queue)
 
+private struct CatalogQueueButton: View {
+    @ObservedObject var model: DockModel
+    let item: CatalogItem
+    var playlistName: String? = nil
+
+    var body: some View {
+        if let job = model.queueJob(for: item), !["Failed", "Cancelled"].contains(job.state) {
+            if job.state == "Completed" {
+                Button {} label: {
+                    Label(job.pushedToIPod ? "On iPod" : "In Queue", systemImage: "checkmark.circle.fill")
+                }
+                .glassButton()
+                .disabled(true)
+            } else {
+                Button {} label: {
+                    Label("In Queue", systemImage: "checkmark")
+                }
+                .glassButton()
+                .disabled(true)
+            }
+        } else {
+            Button("+ Queue") {
+                model.queueCatalogItem(item, startImmediately: false, playlistName: playlistName)
+            }
+            .glassButton()
+        }
+    }
+}
+
 private struct ImportQueueView: View {
     @ObservedObject var model: DockModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
-                Picker("Mode", selection: $model.addPane) {
-                    Text("Apple Music Search").tag(AddMusicPane.search)
-                    Text("On-Device AI DJ").tag(AddMusicPane.aiDJ)
-                    Text(model.jobs.isEmpty ? "Transfer Queue" : "Transfer Queue (\(model.jobs.count))").tag(AddMusicPane.queue)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 540)
+                LiquidGlassBar(spacing: 12) {
+                    Picker("Mode", selection: $model.addPane) {
+                        Label("Apple Music Search", systemImage: "magnifyingglass").tag(AddMusicPane.search)
+                        Label("On-Device AI DJ", systemImage: "sparkles").tag(AddMusicPane.aiDJ)
+                        Label(
+                            model.jobs.isEmpty ? "Transfer Queue" : "Transfer Queue (\(model.jobs.count))",
+                            systemImage: "arrow.down.circle"
+                        ).tag(AddMusicPane.queue)
+                    }
+                    .liquidGlassTabs()
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Spacer()
-                if model.running {
-                    Button("View Live Queue") { model.addPane = .queue }
-                        .glassButton(prominent: true)
+                    if model.running && model.addPane != .queue {
+                        Button("View Live Queue", systemImage: "arrow.down.circle") { model.addPane = .queue }
+                            .glassButton(prominent: true)
+                    }
                 }
+                Spacer()
             }
-            .frame(minHeight: 30)
+            .frame(minHeight: 34)
 
             Group {
                 switch model.addPane {
@@ -1781,52 +1865,66 @@ private struct AIDiscoveryView: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            LiquidGlassBar(spacing: 10) {
+                HStack(spacing: 10) {
                     Image(systemName: "sparkles").foregroundStyle(.tint)
                     TextField("Ask for a mood or vibe (e.g. 'I want something new — fun, groovy, and not too boring')…", text: $model.aiPrompt)
                         .textFieldStyle(.plain)
                         .onSubmit(model.runAIDiscovery)
-
-                    Picker("", selection: $model.aiEntity) {
-                        ForEach(CatalogEntity.allCases) { Text($0.rawValue).tag($0) }
+                    if !model.aiPrompt.isEmpty {
+                        Button { model.aiPrompt = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 154)
-
-                    Button("Suggest", systemImage: "sparkles", action: model.runAIDiscovery)
-                        .glassButton(prominent: true)
-                        .disabled(model.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.aiGenerating)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .liquidGlassCapsule(interactive: true)
 
-                Divider()
-
-                HStack(spacing: 16) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(model.intelligenceState.isReady ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(model.intelligenceState.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Toggle("Auto-download & copy to iPod", isOn: $model.aiAutoDownload)
-                        .font(.callout)
-                    TextField("Playlist", text: $model.aiTargetPlaylist)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 130)
-                        .help("Optional iPod playlist name for downloaded AI picks")
+                Picker("Entity", selection: $model.aiEntity) {
+                    ForEach(CatalogEntity.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .liquidGlassTabs()
+                .fixedSize(horizontal: true, vertical: false)
+
+                Button("Suggest", systemImage: "sparkles", action: model.runAIDiscovery)
+                    .glassButton(prominent: true)
+                    .disabled(model.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.aiGenerating)
             }
-            .padding(16)
-            .liquidGlassCard(cornerRadius: 16)
+
+            HStack(spacing: 16) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(model.intelligenceState.isReady ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(model.intelligenceState.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Toggle("Auto-download & copy to iPod", isOn: $model.aiAutoDownload)
+                    .font(.callout)
+                HStack(spacing: 6) {
+                    Image(systemName: "music.note.list")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Playlist (optional)", text: $model.aiTargetPlaylist)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                        .frame(width: 130)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .liquidGlassCapsule(interactive: true)
+                .help("Optional iPod playlist name for downloaded AI picks")
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                LiquidGlassBar(spacing: 10) {
                     ForEach(starterPrompts, id: \.self) { prompt in
                         Button(prompt) {
                             model.aiPrompt = prompt
@@ -1870,6 +1968,10 @@ private struct AIDiscoveryView: View {
                     LazyVStack(spacing: 12) {
                         ForEach(model.aiPicks) { pick in
                             let item = pick.catalogItem
+                            let targetPlaylist = {
+                                let pl = model.aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+                                return pl.isEmpty ? nil : pl
+                            }()
                             HStack(spacing: 16) {
                                 ArtworkThumbnail(
                                     image: item.artworkURL.flatMap { model.remoteArtwork[$0] },
@@ -1909,15 +2011,10 @@ private struct AIDiscoveryView: View {
                                         }
                                         .glassButton()
                                     }
-                                    Button("+ Queue") {
-                                        let pl = model.aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        model.queueCatalogItem(item, startImmediately: false, playlistName: pl.isEmpty ? nil : pl)
-                                    }
-                                    .glassButton()
+                                    CatalogQueueButton(model: model, item: item, playlistName: targetPlaylist)
 
                                     Button(model.pushToIPod && model.ipodVolume != nil ? "Send to iPod" : "Download", systemImage: "arrow.down.circle.fill") {
-                                        let pl = model.aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        model.queueCatalogItem(item, startImmediately: true, playlistName: pl.isEmpty ? nil : pl)
+                                        model.queueCatalogItem(item, startImmediately: true, playlistName: targetPlaylist)
                                     }
                                     .glassButton(prominent: true)
                                     .disabled(model.running)
@@ -1930,6 +2027,7 @@ private struct AIDiscoveryView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .liquidScrollEdge()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1941,29 +2039,38 @@ private struct CatalogSearchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search albums, songs, or artists on Apple Music…", text: $model.catalogQuery)
-                    .textFieldStyle(.plain)
-                    .onSubmit(model.performCatalogSearch)
+            LiquidGlassBar(spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search albums, songs, or artists on Apple Music…", text: $model.catalogQuery)
+                        .textFieldStyle(.plain)
+                        .onSubmit(model.performCatalogSearch)
+                    if !model.catalogQuery.isEmpty {
+                        Button { model.catalogQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .liquidGlassCapsule(interactive: true)
 
-                Picker("", selection: $model.catalogEntity) {
+                Picker("Entity", selection: $model.catalogEntity) {
                     ForEach(CatalogEntity.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 158)
+                .liquidGlassTabs()
+                .fixedSize(horizontal: true, vertical: false)
                 .onChange(of: model.catalogEntity) { _, _ in
                     if !model.catalogQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                         model.performCatalogSearch()
                     }
                 }
 
-                Button("Search", action: model.performCatalogSearch)
+                Button("Search", systemImage: "magnifyingglass", action: model.performCatalogSearch)
                     .glassButton(prominent: true)
                     .disabled(model.catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.catalogSearching)
             }
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .liquidGlassCard(cornerRadius: 15)
 
             if model.catalogSearching {
                 Spacer()
@@ -2027,10 +2134,7 @@ private struct CatalogSearchView: View {
                                         }
                                         .glassButton()
                                     }
-                                    Button("+ Queue") {
-                                        model.queueCatalogItem(item, startImmediately: false)
-                                    }
-                                    .glassButton()
+                                    CatalogQueueButton(model: model, item: item)
 
                                     Button(model.pushToIPod && model.ipodVolume != nil ? "Send to iPod" : "Download", systemImage: "arrow.down.circle.fill") {
                                         model.queueCatalogItem(item, startImmediately: true)
@@ -2046,6 +2150,7 @@ private struct CatalogSearchView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .liquidScrollEdge()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2057,11 +2162,23 @@ private struct TransferQueuePane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "link").foregroundStyle(.secondary)
-                TextField("Paste Apple Music song, album, playlist, or artist URL (playlists auto-sync to iPod)…", text: $model.urlInput)
-                    .textFieldStyle(.plain)
-                    .onSubmit(model.addURL)
+            LiquidGlassBar(spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "link").foregroundStyle(.secondary)
+                    TextField("Paste Apple Music song, album, playlist, or artist URL (playlists auto-sync to iPod)…", text: $model.urlInput)
+                        .textFieldStyle(.plain)
+                        .onSubmit(model.addURL)
+                    if !model.urlInput.isEmpty {
+                        Button { model.urlInput = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .liquidGlassCapsule(interactive: true)
+
                 if model.urlInput.lowercased().contains("/playlist/") {
                     Button("Pin Auto-Sync", systemImage: "pin.fill", action: model.pinCurrentURLInputIfPlaylist)
                         .glassButton()
@@ -2070,8 +2187,6 @@ private struct TransferQueuePane: View {
                     .glassButton(prominent: true)
                     .disabled(model.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .liquidGlassCard(cornerRadius: 15)
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
@@ -2244,6 +2359,7 @@ private struct NotesView: View {
                                     }
                                 }
                             }
+                            .glassButton()
                         }
 
                         let byteCount = model.draftNoteBody.utf8.count

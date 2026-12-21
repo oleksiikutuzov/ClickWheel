@@ -183,6 +183,28 @@ enum Gamdl {
         return parts.contains("playlist")
     }
 
+    static func canonicalCatalogKey(for url: URL) -> String? {
+        guard let host = url.host?.lowercased(), host.hasSuffix("music.apple.com") else { return nil }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let trackParam = comps.queryItems?.first(where: { $0.name == "i" })?.value,
+           !trackParam.isEmpty,
+           trackParam.allSatisfy(\.isNumber) {
+            return "song-\(trackParam)"
+        }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let lowered = parts.map { $0.lowercased() }
+        guard let trailingID = parts.last, !trailingID.isEmpty, trailingID.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        if lowered.contains("song") {
+            return "song-\(trailingID)"
+        }
+        if lowered.contains("album") {
+            return "album-\(trailingID)"
+        }
+        return nil
+    }
+
     static func label(for url: URL) -> String {
         let parts = url.pathComponents.filter { $0 != "/" }
         if parts.count >= 4 { return "\(parts[2]) (\(parts[1]))" }

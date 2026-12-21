@@ -717,5 +717,11 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(restored[0].targetPlaylist, "AI Picks")
         XCTAssertEqual(restored[1].state, "Completed")
         XCTAssertFalse(restored[1].pushedToIPod)
+
+        // Canonical Apple Music catalog key matching across storefronts & URL formats
+        XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/de/album/discovery/697194953")!), "album-697194953")
+        XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/us/album/697194953")!), "album-697194953")
+        XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/us/album/discovery/697194953?i=697195787")!), "song-697195787")
+        XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/gb/song/one-more-time/697195787")!), "song-697195787")
     }
 }
