@@ -141,6 +141,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     // iPod State
     @Published var ipodVolume: URL?
+    @Published var loadingIPod = false
     @Published var deviceInfo: IPodDeviceInfo?
     @Published var powerStatus: IPodPowerStatus?
     @Published var tracks = [IPodTrack]()
@@ -247,6 +248,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var searchGeneration = 0
     private var runner: CommandRunner?
     private var syncCancelToken: SyncCancelToken?
+    private var ipodReloadGeneration = 0
     private var stopping = false
     private var observers = [NSObjectProtocol]()
     private var pendingClickWheelDeltas = [UInt32: IPodClickWheelDelta]()
@@ -286,17 +288,18 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             Task { @MainActor in self?.playNext(autoAdvance: true) }
         }
 
-        refreshIPod(initial: true)
-        if ipodVolume != nil {
-            runConnectSyncPipeline()
-        }
+        refreshIPod(initial: true, chainConnectSync: true)
 
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.gamdlAuthenticated = Gamdl.isAuthenticated()
-                self?.intelligenceState = IntelligenceBridge.availability()
-                self?.reloadExternalQueueChanges()
-                self?.refreshIPod()
+                guard let self else { return }
+                self.gamdlAuthenticated = Gamdl.isAuthenticated()
+                self.intelligenceState = IntelligenceBridge.availability()
+                self.reloadExternalQueueChanges()
+                // Only probe on focus when no iPod is currently loaded, avoiding redundant USB reloads
+                if self.ipodVolume == nil && !self.loadingIPod {
+                    self.refreshIPod()
+                }
             }
         })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: AgentBridge.queueChangedNotification, object: nil, queue: .main) { [weak self] _ in
@@ -324,10 +327,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 let hadIPod = self.ipodVolume != nil
-                self.refreshIPod()
-                if !hadIPod, self.ipodVolume != nil {
-                    self.runConnectSyncPipeline()
-                }
+                self.refreshIPod(chainConnectSync: !hadIPod)
             }
         })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
@@ -469,19 +469,38 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - Device Discovery & Reload
 
-    func refreshIPod(initial: Bool = false) {
-        if let current = ipodVolume, FileManager.default.fileExists(atPath: current.path), IPod.isIPodVolume(current) {
-            reloadIPodData()
-            return
+    func refreshIPod(initial: Bool = false, chainConnectSync: Bool = false) {
+        let currentVolume = ipodVolume
+        let hadIPod = currentVolume != nil
+        ipodReloadGeneration &+= 1
+        let gen = ipodReloadGeneration
+
+        Task { [weak self] in
+            let resolvedVolume = await Task.detached(priority: .userInitiated) { () -> URL? in
+                if let current = currentVolume,
+                   FileManager.default.fileExists(atPath: current.path),
+                   IPod.isIPodVolume(current) {
+                    return current
+                }
+                return IPod.connectedVolumes().first
+            }.value
+
+            guard let self, self.ipodReloadGeneration == gen else { return }
+            if resolvedVolume == nil, self.playingTrackID != nil {
+                self.stopPlayback()
+            }
+            self.ipodVolume = resolvedVolume
+            if initial && resolvedVolume == nil {
+                self.section = .addMusic
+            }
+            let shouldChainSync = chainConnectSync && !hadIPod && resolvedVolume != nil
+            self.reloadIPodData(chainConnectSync: shouldChainSync || (initial && chainConnectSync && resolvedVolume != nil))
         }
-        if playingTrackID != nil { stopPlayback() }
-        ipodVolume = IPod.connectedVolumes().first
-        if initial && ipodVolume == nil { section = .addMusic }
-        reloadIPodData()
     }
 
-    func reloadIPodData() {
+    func reloadIPodData(chainConnectSync: Bool = false) {
         guard let vol = ipodVolume else {
+            loadingIPod = false
             deviceInfo = nil; powerStatus = nil; tracks = []; playlists = []; health = nil; snapshots = []; notes = []
             stats = IPod.listeningStats(from: [])
             selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
@@ -489,38 +508,90 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             lastMusicSyncDate = nil
             return
         }
-        do {
-            if !running, let synced = try? IPod.syncPlayCountsAndOTGDetailed(on: vol), (synced.updatedTracks > 0 || synced.savedOTGPlaylists > 0) {
-                for (tid, delta) in synced.deltasByTrackID {
-                    if var existing = pendingClickWheelDeltas[tid] {
-                        existing.deltaPlays &+= delta.deltaPlays
-                        existing.deltaSkips &+= delta.deltaSkips
-                        if delta.lastPlayedMac > existing.lastPlayedMac { existing.lastPlayedMac = delta.lastPlayedMac }
-                        if let r = delta.rating { existing.rating = r }
-                        pendingClickWheelDeltas[tid] = existing
-                    } else {
-                        pendingClickWheelDeltas[tid] = delta
+
+        ipodReloadGeneration &+= 1
+        let gen = ipodReloadGeneration
+        let isBusy = running
+        loadingIPod = true
+
+        struct LoadedIPodSnapshot: Sendable {
+            var synced: (updatedTracks: Int, savedOTGPlaylists: Int, deltasByTrackID: [UInt32: IPodClickWheelDelta])?
+            var lib: IPodLibrary
+            var info: IPodDeviceInfo
+            var lastMusicSyncDate: Date?
+            var power: IPodPowerStatus?
+            var health: IPodHealthReport?
+            var snapshots: [IPodBackupSnapshot]
+            var notes: [IPodNote]
+        }
+
+        Task { [weak self] in
+            do {
+                let snapshot = try await Task.detached(priority: .userInitiated) { () -> LoadedIPodSnapshot in
+                    var syncedResult: (updatedTracks: Int, savedOTGPlaylists: Int, deltasByTrackID: [UInt32: IPodClickWheelDelta])? = nil
+                    if !isBusy, let synced = try? IPod.syncPlayCountsAndOTGDetailed(on: vol), (synced.updatedTracks > 0 || synced.savedOTGPlaylists > 0) {
+                        syncedResult = (synced.updatedTracks, synced.savedOTGPlaylists, synced.deltasByTrackID)
                     }
+                    let lib = try IPod.loadLibrary(from: vol)
+                    let info = IPod.deviceInfo(for: vol)
+                    let dKey = MusicAppBridge.deviceKey(serialNumber: info.serialNumber, volumeURL: vol)
+                    let lastSync = MusicSyncLedger.load().devices[dKey]?.lastSyncedAt
+                    let power = MusicAppBridge.readIPodPowerStatus(serialNumber: info.serialNumber)
+                    let health = try? IPod.scanHealth(on: vol)
+                    let snaps = IPod.listSnapshots(on: vol)
+                    let notesList = IPod.listNotes(on: vol)
+                    return LoadedIPodSnapshot(
+                        synced: syncedResult,
+                        lib: lib,
+                        info: info,
+                        lastMusicSyncDate: lastSync,
+                        power: power,
+                        health: health,
+                        snapshots: snaps,
+                        notes: notesList
+                    )
+                }.value
+
+                guard let self, self.ipodReloadGeneration == gen else { return }
+                if let synced = snapshot.synced {
+                    for (tid, delta) in synced.deltasByTrackID {
+                        if var existing = self.pendingClickWheelDeltas[tid] {
+                            existing.deltaPlays &+= delta.deltaPlays
+                            existing.deltaSkips &+= delta.deltaSkips
+                            if delta.lastPlayedMac > existing.lastPlayedMac { existing.lastPlayedMac = delta.lastPlayedMac }
+                            if let r = delta.rating { existing.rating = r }
+                            self.pendingClickWheelDeltas[tid] = existing
+                        } else {
+                            self.pendingClickWheelDeltas[tid] = delta
+                        }
+                    }
+                    self.infoBanner = "Synced \(synced.updatedTracks) played track\(synced.updatedTracks == 1 ? "" : "s") and \(synced.savedOTGPlaylists) On-The-Go playlist\(synced.savedOTGPlaylists == 1 ? "" : "s")."
                 }
-                infoBanner = "Synced \(synced.updatedTracks) played track\(synced.updatedTracks == 1 ? "" : "s") and \(synced.savedOTGPlaylists) On-The-Go playlist\(synced.savedOTGPlaylists == 1 ? "" : "s")."
+                self.tracks = snapshot.lib.tracks
+                self.playlists = snapshot.lib.playlists
+                self.stats = IPod.listeningStats(from: snapshot.lib.tracks)
+                if self.selectedPlaylistID == nil || !self.playlists.contains(where: { $0.id == self.selectedPlaylistID }) {
+                    self.selectedPlaylistID = self.playlists.first?.id
+                }
+                self.deviceInfo = snapshot.info
+                self.lastMusicSyncDate = snapshot.lastMusicSyncDate
+                self.powerStatus = snapshot.power
+                self.health = snapshot.health
+                self.snapshots = snapshot.snapshots
+                self.notes = snapshot.notes
+                if let cur = self.playingTrack {
+                    self.playingTitle = cur.title
+                    self.playingSubtitle = cur.album.isEmpty ? cur.artist : "\(cur.artist) · \(cur.album)"
+                }
+                self.loadingIPod = false
+                if chainConnectSync {
+                    self.runConnectSyncPipeline()
+                }
+            } catch {
+                guard let self, self.ipodReloadGeneration == gen else { return }
+                self.loadingIPod = false
+                self.message = error.localizedDescription
             }
-            let lib = try IPod.loadLibrary(from: vol)
-            tracks = lib.tracks
-            playlists = lib.playlists
-            stats = IPod.listeningStats(from: lib.tracks)
-            if selectedPlaylistID == nil || !playlists.contains(where: { $0.id == selectedPlaylistID }) {
-                selectedPlaylistID = playlists.first?.id
-            }
-            let info = IPod.deviceInfo(for: vol)
-            deviceInfo = info
-            let dKey = MusicAppBridge.deviceKey(serialNumber: info.serialNumber, volumeURL: vol)
-            lastMusicSyncDate = MusicSyncLedger.load().devices[dKey]?.lastSyncedAt
-            powerStatus = MusicAppBridge.readIPodPowerStatus(serialNumber: info.serialNumber)
-            health = try? IPod.scanHealth(on: vol)
-            snapshots = IPod.listSnapshots(on: vol)
-            notes = IPod.listNotes(on: vol)
-        } catch {
-            message = error.localizedDescription
         }
     }
 

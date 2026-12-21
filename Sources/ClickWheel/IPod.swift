@@ -355,6 +355,7 @@ enum IPod {
         var pos = secHeader + mhltHeader
         var result = [IPodTrack]()
         result.reserveCapacity(count)
+        var dirCache = [String: [String: URL]]()
 
         for _ in 0..<count {
             guard pos + 36 <= section.count, section.readASCII(at: pos) == "mhit" else { break }
@@ -404,8 +405,9 @@ enum IPod {
             }
 
             let ipodPath = strings[2] ?? ""
-            let resolved = resolveIPodPath(ipodPath, volumeURL: volumeURL)
-            let exists = resolved.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            let pathLookup = resolveIPodPathCached(ipodPath, volumeURL: volumeURL, dirCache: &dirCache)
+            let resolved = pathLookup.url
+            let exists = pathLookup.exists
 
             result.append(IPodTrack(
                 id: id,
@@ -2516,6 +2518,53 @@ enum IPod {
     private static func resolveCaseInsensitiveChild(in directory: URL, named target: String) -> URL? {
         guard let children = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) else { return nil }
         return children.first { $0.lastPathComponent.caseInsensitiveCompare(target) == .orderedSame }
+    }
+
+    private static func resolveIPodPathCached(
+        _ ipodPath: String,
+        volumeURL: URL,
+        dirCache: inout [String: [String: URL]]
+    ) -> (url: URL?, exists: Bool) {
+        let components = ipodPath.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+        guard components.count >= 2 else { return (nil, false) }
+        var current = volumeURL
+        for (idx, part) in components.enumerated() {
+            let dirKey = current.path
+            let entries: [String: URL]
+            if let cached = dirCache[dirKey] {
+                entries = cached
+            } else {
+                var map = [String: URL]()
+                // Never pass .skipsHiddenFiles on HFS+ iPod volumes (UF_HIDDEN is set on iPod_Control & F00..F49)
+                if let list = try? FileManager.default.contentsOfDirectory(
+                    at: current,
+                    includingPropertiesForKeys: nil,
+                    options: []
+                ) {
+                    for item in list {
+                        let name = item.lastPathComponent
+                        if !name.hasPrefix(".") {
+                            map[name.lowercased()] = item
+                        }
+                    }
+                }
+                dirCache[dirKey] = map
+                entries = map
+            }
+
+            if let match = entries[part.lowercased()] {
+                current = match
+                if idx == components.count - 1 {
+                    return (current, true)
+                }
+            } else {
+                for remainder in components[idx...] {
+                    current = current.appendingPathComponent(remainder)
+                }
+                return (current, false)
+            }
+        }
+        return (current, false)
     }
 
     private static func resolveIPodPath(_ ipodPath: String, volumeURL: URL) -> URL? {
