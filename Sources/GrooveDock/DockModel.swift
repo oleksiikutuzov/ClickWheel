@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import ImageIO
 import UserNotifications
 
 enum DockSection: String, CaseIterable, Identifiable {
@@ -22,30 +23,84 @@ enum DockSection: String, CaseIterable, Identifiable {
     }
 }
 
+enum LibraryViewMode: String, CaseIterable, Identifiable {
+    case songs = "Songs"
+    case albums = "Albums"
+    case columns = "Browser"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .songs: return "list.bullet"
+        case .albums: return "square.grid.2x2"
+        case .columns: return "rectangle.split.3x1"
+        }
+    }
+}
+
+enum LibraryFilter: String, CaseIterable, Identifiable {
+    case all = "All Songs"
+    case rated = "Rated ★"
+    case played = "Played"
+    case audiobooks = "Audiobooks"
+    case unnormalized = "No Sound Check"
+    var id: String { rawValue }
+}
+
 enum LibrarySort: String, CaseIterable, Identifiable {
     case artist = "Artist / Album"
     case title = "Title"
     case added = "Recently Added"
     case plays = "Most Played"
+    case rating = "Top Rated"
     var id: String { rawValue }
+}
+
+enum AddMusicPane: String, CaseIterable, Identifiable {
+    case search = "Apple Music Search"
+    case queue = "Transfer Queue"
+    var id: String { rawValue }
+}
+
+struct AlbumGroup: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var artist: String
+    var year: UInt32
+    var genre: String
+    var tracks: [IPodTrack]
+
+    var totalDurationFormatted: String {
+        let sec = tracks.reduce(0) { $0 + Int($1.durationMs / 1000) }
+        let mins = sec / 60
+        return mins >= 60 ? "\(mins / 60)h \(mins % 60)m" : "\(max(1, mins)) min"
+    }
 }
 
 struct Job: Identifiable {
     let id = UUID()
     let source: URL
+    var customTitle: String?
     var state = "Waiting"
     var progress: Double?
     var status = ""
     var detail = ""
     var output: URL?
     var convertedFiles = [URL]()
-    var label: String { source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source) }
+    var label: String { customTitle ?? (source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source)) }
+}
+
+private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
+    var onFinish: (@Sendable () -> Void)?
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        if flag { onFinish?() }
+    }
 }
 
 @MainActor final class DockModel: ObservableObject {
     @Published var section: DockSection = .overview
 
-    // Queue & Gamdl
+    // Queue, Sound Check & Gamdl
+    @Published var addPane: AddMusicPane = .search
     @Published var jobs = [Job]()
     @Published var running = false
     @Published var message = ""
@@ -54,9 +109,17 @@ struct Job: Identifiable {
     @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
     @Published var pushToIPod: Bool { didSet { UserDefaults.standard.set(pushToIPod, forKey: "pushToIPod") } }
     @Published var overwrite: Bool { didSet { UserDefaults.standard.set(overwrite, forKey: "overwrite") } }
+    @Published var autoSoundCheck: Bool { didSet { UserDefaults.standard.set(autoSoundCheck, forKey: "autoSoundCheck") } }
     @Published var preset: Preset { didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset") } }
     @Published var output: URL { didSet { UserDefaults.standard.set(output.path, forKey: "output") } }
     @Published var notifications: Bool { didSet { UserDefaults.standard.set(notifications, forKey: "notifications") } }
+
+    // Apple Music Catalog Search
+    @Published var catalogQuery = ""
+    @Published var catalogEntity: CatalogEntity = .album
+    @Published var catalogResults = [CatalogItem]()
+    @Published var catalogSearching = false
+    @Published var remoteArtwork = [URL: NSImage]()
 
     // iPod State
     @Published var ipodVolume: URL?
@@ -64,24 +127,70 @@ struct Job: Identifiable {
     @Published var tracks = [IPodTrack]()
     @Published var playlists = [IPodPlaylist]()
     @Published var health: IPodHealthReport?
+    @Published var stats: IPodListeningStats = IPod.listeningStats(from: [])
     @Published var snapshots = [IPodBackupSnapshot]()
     @Published var notes = [IPodNote]()
     @Published var incompatibleTrackIDs = [UInt32]()
     @Published var auditedCompatibility = false
 
-    // Library & Playlist UI State
+    // Library Browser, Artwork Cache & Column Filters
+    @Published var libraryViewMode: LibraryViewMode = .songs
+    @Published var libraryFilter: LibraryFilter = .all
     @Published var librarySearch = ""
     @Published var librarySort: LibrarySort = .artist
     @Published var selectedTrackIDs = Set<UInt32>()
+    @Published var selectedAlbumKey: String?
+    @Published var columnGenre: String = ""
+    @Published var columnArtist: String = ""
+    @Published var columnAlbum: String = ""
+    @Published var albumArtwork = [String: NSImage]()
+
+    // Playlists & Notes UI State
     @Published var selectedPlaylistID: UInt64?
     @Published var newPlaylistName = ""
     @Published var selectedNoteID: String?
     @Published var draftNoteTitle = ""
     @Published var draftNoteBody = ""
+
+    // Tag Editor Sheet State
+    @Published var showTagEditor = false
+    @Published var editingTrackIDs = Set<UInt32>()
+    @Published var editTitle = ""
+    @Published var editArtist = ""
+    @Published var editAlbum = ""
+    @Published var editAlbumArtist = ""
+    @Published var editGenre = ""
+    @Published var editComposer = ""
+    @Published var editYear = ""
+    @Published var editTrackNumber = ""
+    @Published var editTotalTracks = ""
+    @Published var editDiscNumber = ""
+    @Published var editTotalDiscs = ""
+    @Published var editStars: Int = -1
+    @Published var editCompilation = false
+    @Published var editAudiobookMode = false
+
+    // Rich Audio Player & Lyrics Drawer State
     @Published var playingTrackID: UInt32?
+    @Published var playingCatalogID: String?
+    @Published var isPaused = false
+    @Published var playbackTime: Double = 0
+    @Published var playbackDuration: Double = 0
     @Published var playingTitle = ""
+    @Published var playingSubtitle = ""
+    @Published var playingArtwork: NSImage?
+    @Published var playingLyrics = ""
+    @Published var showLyricsPopover = false
 
     private var player: AVAudioPlayer?
+    private let playerBridge = AudioPlayerFinishBridge()
+    private var streamPlayer: AVPlayer?
+    private var streamEndObserver: NSObjectProtocol?
+    private var playbackTimer: Timer?
+    private var playbackQueue = [IPodTrack]()
+    private var loadingAlbumKeys = Set<String>()
+    private var loadingRemoteURLs = Set<URL>()
+    private var lyricsCache = [UInt32: String]()
     private var runner: CommandRunner?
     private var stopping = false
     private var observers = [NSObjectProtocol]()
@@ -92,6 +201,11 @@ struct Job: Identifiable {
         notifications = UserDefaults.standard.bool(forKey: "notifications")
         pushToIPod = UserDefaults.standard.object(forKey: "pushToIPod") == nil ? true : UserDefaults.standard.bool(forKey: "pushToIPod")
         overwrite = UserDefaults.standard.bool(forKey: "overwrite")
+        autoSoundCheck = UserDefaults.standard.object(forKey: "autoSoundCheck") == nil ? true : UserDefaults.standard.bool(forKey: "autoSoundCheck")
+
+        playerBridge.onFinish = { [weak self] in
+            Task { @MainActor in self?.playNext(autoAdvance: true) }
+        }
 
         refreshIPod(initial: true)
 
@@ -108,19 +222,47 @@ struct Job: Identifiable {
         }
     }
 
-    var filteredTracks: [IPodTrack] {
+    // MARK: - Computed Library Collections
+
+    private var searchAndFilterMatchedTracks: [IPodTrack] {
         let q = librarySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = q.isEmpty ? tracks : tracks.filter {
-            $0.title.lowercased().contains(q)
-                || $0.artist.lowercased().contains(q)
-                || $0.album.lowercased().contains(q)
-                || $0.genre.lowercased().contains(q)
+        let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return tracks.filter { t in
+            switch libraryFilter {
+            case .all: break
+            case .rated: if t.stars == 0 { return false }
+            case .played: if t.playCount == 0 { return false }
+            case .audiobooks: if !t.isAudiobookMode { return false }
+            case .unnormalized: if t.soundCheck > 0 { return false }
+            }
+            guard !tokens.isEmpty else { return true }
+            let haystack = "\(t.title) \(t.artist) \(t.album) \(t.albumArtist) \(t.genre) \(t.composer) \(t.year > 0 ? String(t.year) : "")".lowercased()
+            return tokens.allSatisfy { haystack.contains($0) }
         }
+    }
+
+    var filteredTracks: [IPodTrack] {
+        var base = searchAndFilterMatchedTracks
+        if libraryViewMode == .columns {
+            if !columnGenre.isEmpty {
+                base = base.filter { $0.genre.caseInsensitiveCompare(columnGenre) == .orderedSame }
+            }
+            if !columnArtist.isEmpty {
+                base = base.filter { $0.effectiveAlbumArtist.caseInsensitiveCompare(columnArtist) == .orderedSame || $0.artist.caseInsensitiveCompare(columnArtist) == .orderedSame }
+            }
+            if !columnAlbum.isEmpty {
+                base = base.filter { $0.album.caseInsensitiveCompare(columnAlbum) == .orderedSame }
+            }
+        }
+        return sortTracks(base)
+    }
+
+    private func sortTracks(_ list: [IPodTrack]) -> [IPodTrack] {
         switch librarySort {
         case .artist:
-            return base.sorted {
-                if $0.artist.caseInsensitiveCompare($1.artist) != .orderedSame {
-                    return $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending
+            return list.sorted {
+                if $0.effectiveAlbumArtist.caseInsensitiveCompare($1.effectiveAlbumArtist) != .orderedSame {
+                    return $0.effectiveAlbumArtist.localizedCaseInsensitiveCompare($1.effectiveAlbumArtist) == .orderedAscending
                 }
                 if $0.album.caseInsensitiveCompare($1.album) != .orderedSame {
                     return $0.album.localizedCaseInsensitiveCompare($1.album) == .orderedAscending
@@ -130,19 +272,86 @@ struct Job: Identifiable {
                 return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
         case .title:
-            return base.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            return list.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         case .added:
-            return base.sorted { $0.dateAddedMac > $1.dateAddedMac }
+            return list.sorted { $0.dateAddedMac > $1.dateAddedMac }
         case .plays:
-            return base.sorted {
+            return list.sorted {
+                if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+        case .rating:
+            return list.sorted {
+                if $0.rating != $1.rating { return $0.rating > $1.rating }
                 if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
                 return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
         }
     }
 
+    var albumGroups: [AlbumGroup] {
+        var map = [String: [IPodTrack]]()
+        for t in searchAndFilterMatchedTracks {
+            map[t.albumKey, default: []].append(t)
+        }
+        return map.map { key, items in
+            let ordered = items.sorted {
+                if $0.discNumber != $1.discNumber { return $0.discNumber < $1.discNumber }
+                if $0.trackNumber != $1.trackNumber { return $0.trackNumber < $1.trackNumber }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+            let first = ordered[0]
+            return AlbumGroup(
+                id: key,
+                title: first.album.isEmpty ? "Unknown Album" : first.album,
+                artist: first.effectiveAlbumArtist.isEmpty ? "Unknown Artist" : first.effectiveAlbumArtist,
+                year: ordered.compactMap { $0.year > 0 ? $0.year : nil }.first ?? 0,
+                genre: ordered.first(where: { !$0.genre.isEmpty })?.genre ?? "",
+                tracks: ordered
+            )
+        }.sorted {
+            if $0.artist.caseInsensitiveCompare($1.artist) != .orderedSame {
+                return $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending
+            }
+            if $0.year != $1.year, $0.year > 0, $1.year > 0 { return $0.year < $1.year }
+            return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+    }
+
+    var availableGenres: [String] {
+        Array(Set(searchAndFilterMatchedTracks.map(\.genre).filter { !$0.isEmpty }))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    var availableColumnArtists: [String] {
+        let base = columnGenre.isEmpty ? searchAndFilterMatchedTracks : searchAndFilterMatchedTracks.filter { $0.genre.caseInsensitiveCompare(columnGenre) == .orderedSame }
+        return Array(Set(base.map(\.effectiveAlbumArtist).filter { !$0.isEmpty }))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    var availableColumnAlbums: [String] {
+        var base = searchAndFilterMatchedTracks
+        if !columnGenre.isEmpty {
+            base = base.filter { $0.genre.caseInsensitiveCompare(columnGenre) == .orderedSame }
+        }
+        if !columnArtist.isEmpty {
+            base = base.filter { $0.effectiveAlbumArtist.caseInsensitiveCompare(columnArtist) == .orderedSame || $0.artist.caseInsensitiveCompare(columnArtist) == .orderedSame }
+        }
+        return Array(Set(base.map(\.album).filter { !$0.isEmpty }))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     var userPlaylists: [IPodPlaylist] {
         playlists.filter { !$0.isMaster && !$0.isSmart }
+    }
+
+    var isAnythingPlaying: Bool {
+        playingTrackID != nil || playingCatalogID != nil
+    }
+
+    var playingTrack: IPodTrack? {
+        guard let id = playingTrackID else { return nil }
+        return tracks.first { $0.id == id }
     }
 
     // MARK: - Device Discovery & Reload
@@ -152,7 +361,7 @@ struct Job: Identifiable {
             reloadIPodData()
             return
         }
-        stopPlayback()
+        if playingTrackID != nil { stopPlayback() }
         ipodVolume = IPod.connectedVolumes().first
         if initial && ipodVolume == nil { section = .addMusic }
         reloadIPodData()
@@ -161,7 +370,9 @@ struct Job: Identifiable {
     func reloadIPodData() {
         guard let vol = ipodVolume else {
             deviceInfo = nil; tracks = []; playlists = []; health = nil; snapshots = []; notes = []
-            selectedTrackIDs.removeAll(); selectedPlaylistID = nil
+            stats = IPod.listeningStats(from: [])
+            selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
+            albumArtwork.removeAll(); loadingAlbumKeys.removeAll(); lyricsCache.removeAll()
             return
         }
         do {
@@ -171,6 +382,7 @@ struct Job: Identifiable {
             let lib = try IPod.loadLibrary(from: vol)
             tracks = lib.tracks
             playlists = lib.playlists
+            stats = IPod.listeningStats(from: lib.tracks)
             if selectedPlaylistID == nil || !playlists.contains(where: { $0.id == selectedPlaylistID }) {
                 selectedPlaylistID = playlists.first?.id
             }
@@ -206,7 +418,7 @@ struct Job: Identifiable {
 
     func ejectIPod() {
         guard let vol = ipodVolume else { return }
-        stopPlayback()
+        if playingTrackID != nil { stopPlayback() }
         do {
             try NSWorkspace.shared.unmountAndEjectDevice(at: vol)
             ipodVolume = nil
@@ -215,13 +427,139 @@ struct Job: Identifiable {
         } catch { message = error.localizedDescription }
     }
 
-    // MARK: - Preview Playback
+    // MARK: - Embedded Artwork & Lyrics Extraction
 
-    func togglePlay(_ track: IPodTrack) {
-        if playingTrackID == track.id {
-            stopPlayback()
+    func requestAlbumArtwork(for group: AlbumGroup) {
+        if albumArtwork[group.id] != nil || loadingAlbumKeys.contains(group.id) { return }
+        guard let sampleURL = group.tracks.first(where: { $0.fileExists && $0.fileURL != nil })?.fileURL else { return }
+        loadingAlbumKeys.insert(group.id)
+        let key = group.id
+        Task {
+            if let img = await Self.extractEmbeddedArtwork(from: sampleURL, maxDimension: 320) {
+                albumArtwork[key] = img
+                if playingTrack?.albumKey == key { playingArtwork = img }
+            }
+            loadingAlbumKeys.remove(key)
+        }
+    }
+
+    func requestArtwork(for track: IPodTrack) {
+        let key = track.albumKey
+        if let cached = albumArtwork[key] {
+            if playingTrackID == track.id { playingArtwork = cached }
             return
         }
+        if loadingAlbumKeys.contains(key) { return }
+        guard track.fileExists, let url = track.fileURL else { return }
+        loadingAlbumKeys.insert(key)
+        Task {
+            if let img = await Self.extractEmbeddedArtwork(from: url, maxDimension: 320) {
+                albumArtwork[key] = img
+                if playingTrackID == track.id { playingArtwork = img }
+            }
+            loadingAlbumKeys.remove(key)
+        }
+    }
+
+    func requestRemoteArtwork(for url: URL?) {
+        guard let url, remoteArtwork[url] == nil, !loadingRemoteURLs.contains(url) else { return }
+        loadingRemoteURLs.insert(url)
+        Task {
+            if let (data, _) = try? await URLSession.shared.data(from: url),
+               let img = Self.downsampleImage(data: data, maxDimension: 260) {
+                remoteArtwork[url] = img
+                if let cid = playingCatalogID, catalogResults.first(where: { $0.id == cid })?.artworkURL == url {
+                    playingArtwork = img
+                }
+            }
+            loadingRemoteURLs.remove(url)
+        }
+    }
+
+    private nonisolated static func extractEmbeddedArtwork(from url: URL, maxDimension: Int) async -> NSImage? {
+        let asset = AVURLAsset(url: url)
+        if let common = try? await asset.load(.commonMetadata) {
+            for item in common where item.commonKey == .commonKeyArtwork {
+                if let data = try? await item.load(.dataValue), let img = downsampleImage(data: data, maxDimension: maxDimension) {
+                    return img
+                }
+            }
+        }
+        if let formats = try? await asset.load(.availableMetadataFormats) {
+            for fmt in formats {
+                guard let items = try? await asset.loadMetadata(for: fmt) else { continue }
+                for item in items where item.commonKey == .commonKeyArtwork
+                    || item.identifier == .iTunesMetadataCoverArt
+                    || item.identifier == .id3MetadataAttachedPicture {
+                    if let data = try? await item.load(.dataValue), let img = downsampleImage(data: data, maxDimension: maxDimension) {
+                        return img
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func extractEmbeddedLyrics(from url: URL) async -> String? {
+        let asset = AVURLAsset(url: url)
+        if let formats = try? await asset.load(.availableMetadataFormats) {
+            for fmt in formats {
+                guard let items = try? await asset.loadMetadata(for: fmt) else { continue }
+                for item in items {
+                    let rawID = item.identifier?.rawValue.lowercased() ?? ""
+                    let keyStr = (item.key as? String)?.lowercased() ?? ""
+                    if item.identifier == .iTunesMetadataLyrics
+                        || item.identifier == .id3MetadataUnsynchronizedLyric
+                        || item.identifier == .id3MetadataSynchronizedLyric
+                        || rawID.contains("lyr")
+                        || keyStr.contains("lyr") {
+                        if let text = try? await item.load(.stringValue) {
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { return trimmed }
+                        }
+                    }
+                }
+            }
+        }
+        if let probe = Conversion.discover("ffprobe"),
+           let res = try? await CommandRunner().run(probe, ["-v", "error", "-show_format", "-of", "json", url.path]),
+           res.status == 0,
+           let info = try? MediaInfo.parse(res.stdout),
+           let lyr = info.tags["lyrics"] ?? info.tags["©lyr"] ?? info.tags["unsyncedlyrics"] {
+            let trimmed = lyr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    private nonisolated static func downsampleImage(data: Data, maxDimension: Int) -> NSImage? {
+        let cfData = data as CFData
+        guard let source = CGImageSourceCreateWithData(cfData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return NSImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension
+        ]
+        guard let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return NSImage(data: data)
+        }
+        return NSImage(cgImage: cgImg, size: NSSize(width: cgImg.width, height: cgImg.height))
+    }
+
+    // MARK: - Rich Audio Player & Catalog Previews
+
+    func togglePlay(_ track: IPodTrack, queue: [IPodTrack]? = nil) {
+        if playingTrackID == track.id {
+            togglePauseResume()
+            return
+        }
+        playTrack(track, queue: queue ?? filteredTracks)
+    }
+
+    func playTrack(_ track: IPodTrack, queue: [IPodTrack]? = nil) {
         stopPlayback()
         guard let url = track.fileURL, FileManager.default.fileExists(atPath: url.path) else {
             message = "Audio file is missing on the iPod."
@@ -229,24 +567,416 @@ struct Job: Identifiable {
         }
         do {
             let p = try AVAudioPlayer(contentsOf: url)
+            p.delegate = playerBridge
             p.prepareToPlay()
             p.play()
             player = p
+            if let queue, !queue.isEmpty {
+                playbackQueue = queue
+            } else if playbackQueue.isEmpty {
+                playbackQueue = filteredTracks
+            }
             playingTrackID = track.id
-            playingTitle = "\(track.title) — \(track.artist)"
+            isPaused = false
+            playbackTime = 0
+            playbackDuration = max(0.1, p.duration)
+            playingTitle = track.title
+            playingSubtitle = track.album.isEmpty ? track.artist : "\(track.artist) · \(track.album)"
+            playingArtwork = albumArtwork[track.albumKey]
+            requestArtwork(for: track)
+            loadLyricsForCurrentTrack(track, url: url)
+            startPlaybackTimer()
         } catch {
             message = "Could not play track: \(error.localizedDescription)"
         }
     }
 
-    func stopPlayback() {
-        player?.stop()
-        player = nil
-        playingTrackID = nil
-        playingTitle = ""
+    func toggleCatalogPreview(_ item: CatalogItem) {
+        guard let previewURL = item.previewURL else { return }
+        if playingCatalogID == item.id {
+            togglePauseResume()
+            return
+        }
+        stopPlayback()
+        let playerItem = AVPlayerItem(url: previewURL)
+        let av = AVPlayer(playerItem: playerItem)
+        streamEndObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.stopPlayback() }
+        }
+        av.play()
+        streamPlayer = av
+        playingCatalogID = item.id
+        isPaused = false
+        playbackTime = 0
+        playbackDuration = 30
+        playingTitle = item.title
+        playingSubtitle = "\(item.artist) · 30s Apple Music Preview"
+        playingArtwork = item.artworkURL.flatMap { remoteArtwork[$0] }
+        requestRemoteArtwork(for: item.artworkURL)
+        startPlaybackTimer()
     }
 
-    // MARK: - Library Actions (Extract, Delete, Playlists)
+    func togglePauseResume() {
+        if let p = player {
+            if p.isPlaying {
+                p.pause()
+                isPaused = true
+            } else {
+                p.play()
+                isPaused = false
+            }
+        } else if let sp = streamPlayer {
+            if isPaused {
+                sp.play()
+                isPaused = false
+            } else {
+                sp.pause()
+                isPaused = true
+            }
+        }
+    }
+
+    func seek(to seconds: Double) {
+        let clamped = max(0, min(playbackDuration, seconds))
+        playbackTime = clamped
+        if let p = player {
+            p.currentTime = clamped
+        } else if let sp = streamPlayer {
+            sp.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        }
+    }
+
+    var canPlayPreviousOrNext: Bool {
+        playingTrackID != nil && playbackQueue.count > 1
+    }
+
+    func playNext(autoAdvance: Bool = false) {
+        guard let currentID = playingTrackID, !playbackQueue.isEmpty else {
+            if autoAdvance { stopPlayback() }
+            return
+        }
+        guard let idx = playbackQueue.firstIndex(where: { $0.id == currentID }) else {
+            if autoAdvance { stopPlayback() }
+            return
+        }
+        let nextIdx = idx + 1
+        if nextIdx < playbackQueue.count {
+            playTrack(playbackQueue[nextIdx], queue: playbackQueue)
+        } else if autoAdvance {
+            stopPlayback()
+        } else {
+            playTrack(playbackQueue[0], queue: playbackQueue)
+        }
+    }
+
+    func playPrevious() {
+        if playbackTime > 3.0 {
+            seek(to: 0)
+            return
+        }
+        guard let currentID = playingTrackID,
+              let idx = playbackQueue.firstIndex(where: { $0.id == currentID }),
+              !playbackQueue.isEmpty else { return }
+        let prevIdx = idx > 0 ? idx - 1 : playbackQueue.count - 1
+        playTrack(playbackQueue[prevIdx], queue: playbackQueue)
+    }
+
+    func stopPlayback() {
+        playbackTimer?.invalidate()
+        playbackTimer = nil
+        player?.stop()
+        player = nil
+        streamPlayer?.pause()
+        streamPlayer = nil
+        if let obs = streamEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+            streamEndObserver = nil
+        }
+        playingTrackID = nil
+        playingCatalogID = nil
+        isPaused = false
+        playbackTime = 0
+        playbackDuration = 0
+        playingTitle = ""
+        playingSubtitle = ""
+        playingArtwork = nil
+        playingLyrics = ""
+        showLyricsPopover = false
+    }
+
+    private func startPlaybackTimer() {
+        playbackTimer?.invalidate()
+        playbackTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if let p = self.player {
+                    self.playbackTime = p.currentTime
+                    if p.duration > 0 { self.playbackDuration = p.duration }
+                } else if let sp = self.streamPlayer {
+                    let sec = sp.currentTime().seconds
+                    if sec.isFinite && sec >= 0 { self.playbackTime = sec }
+                    if let d = sp.currentItem?.duration.seconds, d.isFinite && d > 0 {
+                        self.playbackDuration = d
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadLyricsForCurrentTrack(_ track: IPodTrack, url: URL) {
+        if let cached = lyricsCache[track.id] {
+            playingLyrics = cached
+            return
+        }
+        playingLyrics = ""
+        let tid = track.id
+        Task {
+            if let lyr = await Self.extractEmbeddedLyrics(from: url) {
+                lyricsCache[tid] = lyr
+                if playingTrackID == tid { playingLyrics = lyr }
+            }
+        }
+    }
+
+    // MARK: - On-Device Ratings, Tag Editor, Audiobook Mode, Sound Check & Pocket Lyrics
+
+    func setTrackStars(_ track: IPodTrack, stars: Int) {
+        guard !running, let vol = ipodVolume else { return }
+        let newRating = UInt8(min(5, max(0, stars)) * 20)
+        do {
+            _ = try IPod.updateTracksMetadata(ids: [track.id], patch: IPodTrackMetadataPatch(rating: newRating), on: vol)
+            reloadIPodData()
+        } catch { message = error.localizedDescription }
+    }
+
+    func toggleAudiobookMode(for ids: Set<UInt32>) {
+        guard !running, !ids.isEmpty, let vol = ipodVolume else { return }
+        let targets = tracks.filter { ids.contains($0.id) }
+        let enable = !targets.allSatisfy(\.isAudiobookMode)
+        do {
+            let patch = IPodTrackMetadataPatch(skipWhenShuffling: enable, rememberPosition: enable)
+            let updated = try IPod.updateTracksMetadata(ids: ids, patch: patch, on: vol)
+            reloadIPodData()
+            infoBanner = enable
+                ? "Enabled Audiobook Mode (bookmark + skip shuffle) on \(updated) track\(updated == 1 ? "" : "s")."
+                : "Disabled Audiobook Mode on \(updated) track\(updated == 1 ? "" : "s")."
+        } catch { message = error.localizedDescription }
+    }
+
+    func openTagEditor(for ids: Set<UInt32>) {
+        let selected = tracks.filter { ids.contains($0.id) }
+        guard let first = selected.first else { return }
+        editingTrackIDs = ids
+        if selected.count == 1 {
+            editTitle = first.title
+            editArtist = first.artist
+            editAlbum = first.album
+            editAlbumArtist = first.albumArtist
+            editGenre = first.genre
+            editComposer = first.composer
+            editYear = first.year > 0 ? "\(first.year)" : ""
+            editTrackNumber = first.trackNumber > 0 ? "\(first.trackNumber)" : ""
+            editTotalTracks = first.totalTracks > 0 ? "\(first.totalTracks)" : ""
+            editDiscNumber = first.discNumber > 0 ? "\(first.discNumber)" : ""
+            editTotalDiscs = first.totalDiscs > 0 ? "\(first.totalDiscs)" : ""
+            editStars = first.stars
+            editCompilation = first.compilation
+            editAudiobookMode = first.isAudiobookMode
+        } else {
+            func shared(_ keyPath: KeyPath<IPodTrack, String>) -> String {
+                let firstVal = first[keyPath: keyPath]
+                return selected.allSatisfy({ $0[keyPath: keyPath] == firstVal }) ? firstVal : ""
+            }
+            editTitle = ""
+            editArtist = shared(\.artist)
+            editAlbum = shared(\.album)
+            editAlbumArtist = shared(\.albumArtist)
+            editGenre = shared(\.genre)
+            editComposer = shared(\.composer)
+            let sameYear = selected.allSatisfy { $0.year == first.year }
+            editYear = (sameYear && first.year > 0) ? "\(first.year)" : ""
+            editTrackNumber = ""
+            let sameTotal = selected.allSatisfy { $0.totalTracks == first.totalTracks }
+            editTotalTracks = (sameTotal && first.totalTracks > 0) ? "\(first.totalTracks)" : ""
+            let sameDisc = selected.allSatisfy { $0.discNumber == first.discNumber }
+            editDiscNumber = (sameDisc && first.discNumber > 0) ? "\(first.discNumber)" : ""
+            let sameTotalDiscs = selected.allSatisfy { $0.totalDiscs == first.totalDiscs }
+            editTotalDiscs = (sameTotalDiscs && first.totalDiscs > 0) ? "\(first.totalDiscs)" : ""
+            editStars = selected.allSatisfy({ $0.stars == first.stars }) ? first.stars : -1
+            editCompilation = selected.allSatisfy(\.compilation)
+            editAudiobookMode = selected.allSatisfy(\.isAudiobookMode)
+        }
+        showTagEditor = true
+    }
+
+    func saveTagEdits() {
+        guard !running, !editingTrackIDs.isEmpty, let vol = ipodVolume else {
+            showTagEditor = false
+            return
+        }
+        let isSingle = editingTrackIDs.count == 1
+        var patch = IPodTrackMetadataPatch()
+
+        if isSingle {
+            patch.title = editTitle
+            patch.artist = editArtist
+            patch.album = editAlbum
+            patch.albumArtist = editAlbumArtist
+            patch.genre = editGenre
+            patch.composer = editComposer
+            patch.year = UInt32(editYear.trimmingCharacters(in: .whitespaces)) ?? 0
+            patch.trackNumber = UInt32(editTrackNumber.trimmingCharacters(in: .whitespaces)) ?? 0
+            patch.totalTracks = UInt32(editTotalTracks.trimmingCharacters(in: .whitespaces)) ?? 0
+            patch.discNumber = UInt32(editDiscNumber.trimmingCharacters(in: .whitespaces)) ?? 0
+            patch.totalDiscs = UInt32(editTotalDiscs.trimmingCharacters(in: .whitespaces)) ?? 0
+        } else {
+            if !editArtist.trimmingCharacters(in: .whitespaces).isEmpty { patch.artist = editArtist }
+            if !editAlbum.trimmingCharacters(in: .whitespaces).isEmpty { patch.album = editAlbum }
+            if !editAlbumArtist.trimmingCharacters(in: .whitespaces).isEmpty { patch.albumArtist = editAlbumArtist }
+            if !editGenre.trimmingCharacters(in: .whitespaces).isEmpty { patch.genre = editGenre }
+            if !editComposer.trimmingCharacters(in: .whitespaces).isEmpty { patch.composer = editComposer }
+            if let y = UInt32(editYear.trimmingCharacters(in: .whitespaces)) { patch.year = y }
+            if let tt = UInt32(editTotalTracks.trimmingCharacters(in: .whitespaces)) { patch.totalTracks = tt }
+            if let dn = UInt32(editDiscNumber.trimmingCharacters(in: .whitespaces)) { patch.discNumber = dn }
+            if let td = UInt32(editTotalDiscs.trimmingCharacters(in: .whitespaces)) { patch.totalDiscs = td }
+        }
+        if editStars >= 0 { patch.rating = UInt8(min(5, editStars) * 20) }
+        patch.compilation = editCompilation
+        patch.skipWhenShuffling = editAudiobookMode
+        patch.rememberPosition = editAudiobookMode
+
+        do {
+            let count = try IPod.updateTracksMetadata(ids: editingTrackIDs, patch: patch, on: vol)
+            showTagEditor = false
+            reloadIPodData()
+            if let cur = playingTrack {
+                playingTitle = cur.title
+                playingSubtitle = cur.album.isEmpty ? cur.artist : "\(cur.artist) · \(cur.album)"
+            }
+            infoBanner = "Updated metadata on \(count) song\(count == 1 ? "" : "s")."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func levelSoundCheckOnIPod(onlyMissing: Bool = true, subsetIDs: Set<UInt32>? = nil) {
+        guard !running, let vol = ipodVolume else { return }
+        guard let ffmpeg = Conversion.discover("ffmpeg") else {
+            message = "FFmpeg is required for EBU R128 Sound Check loudness analysis."
+            return
+        }
+        let candidates = tracks.filter { t in
+            guard t.fileExists, t.fileURL != nil else { return false }
+            if let subsetIDs { return subsetIDs.contains(t.id) }
+            return onlyMissing ? t.soundCheck == 0 : true
+        }
+        guard !candidates.isEmpty else {
+            infoBanner = "All tracks on \(vol.lastPathComponent) already have Sound Check leveling."
+            return
+        }
+        running = true; stopping = false; message = ""
+        Task {
+            var measured = [UInt32: UInt32]()
+            for (idx, track) in candidates.enumerated() {
+                guard !stopping, let url = track.fileURL else { break }
+                infoBanner = "Analyzing loudness (\(idx + 1)/\(candidates.count)) · \(track.title)"
+                let worker = CommandRunner(); runner = worker
+                if let sc = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: url, runner: worker) {
+                    measured[track.id] = sc
+                }
+            }
+            if !stopping, !measured.isEmpty {
+                do {
+                    let applied = try await Task.detached(priority: .userInitiated) {
+                        try IPod.applySoundCheck(measured, on: vol)
+                    }.value
+                    reloadIPodData()
+                    infoBanner = "Applied Sound Check volume leveling to \(applied) track\(applied == 1 ? "" : "s") (enable Sound Check in iPod Settings)."
+                } catch {
+                    message = error.localizedDescription
+                }
+            } else if stopping {
+                infoBanner = "Sound Check analysis cancelled."
+            }
+            runner = nil; running = false
+        }
+    }
+
+    func exportPocketLyricsToNotes(for subset: [IPodTrack]? = nil) {
+        guard !running, let vol = ipodVolume else { return }
+        let candidates = subset ?? (selectedTrackIDs.isEmpty ? tracks : tracks.filter { selectedTrackIDs.contains($0.id) })
+        guard !candidates.isEmpty else {
+            message = "No tracks selected to export lyrics from."
+            return
+        }
+        running = true; stopping = false; message = ""
+        Task {
+            var found = [(track: IPodTrack, lyrics: String)]()
+            for (idx, t) in candidates.enumerated() {
+                guard !stopping else { break }
+                guard t.fileExists, let url = t.fileURL else { continue }
+                infoBanner = "Reading embedded lyrics (\(idx + 1)/\(candidates.count)) · \(t.title)"
+                if let cached = lyricsCache[t.id] {
+                    found.append((t, cached))
+                } else if let lyr = await Self.extractEmbeddedLyrics(from: url) {
+                    lyricsCache[t.id] = lyr
+                    found.append((t, lyr))
+                }
+            }
+            if !stopping {
+                if found.isEmpty {
+                    infoBanner = ""
+                    message = "No embedded lyrics were found in the selected track\(candidates.count == 1 ? "" : "s")."
+                } else {
+                    do {
+                        let notesCreated = try IPod.exportPocketLyrics(found, on: vol)
+                        notes = IPod.listNotes(on: vol)
+                        infoBanner = "Saved \(notesCreated.count) Pocket Lyrics note\(notesCreated.count == 1 ? "" : "s") to /Notes/Lyrics on \(vol.lastPathComponent)."
+                    } catch {
+                        message = error.localizedDescription
+                    }
+                }
+            }
+            running = false
+        }
+    }
+
+    // MARK: - Apple Music Catalog Search Actions
+
+    func performCatalogSearch() {
+        let query = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { catalogResults = []; return }
+        let entity = catalogEntity
+        catalogSearching = true
+        message = ""
+        Task {
+            do {
+                let items = try await Gamdl.searchCatalog(term: query, entity: entity)
+                catalogResults = items
+                for item in items.prefix(12) {
+                    requestRemoteArtwork(for: item.artworkURL)
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+            catalogSearching = false
+        }
+    }
+
+    func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool) {
+        let label = item.kind == .album ? "\(item.title) — \(item.artist) (Album)" : "\(item.title) — \(item.artist)"
+        if !jobs.contains(where: { $0.source == item.appleMusicURL && $0.state == "Waiting" }) {
+            jobs.append(Job(source: item.appleMusicURL, customTitle: label))
+        }
+        if startImmediately && !running {
+            addPane = .queue
+            start()
+        } else {
+            infoBanner = "Added '\(item.title)' to transfer queue."
+        }
+    }
+
+    // MARK: - Library & Playlist Actions (Extract, Delete, Import M3U)
 
     func extractTracksToMac(_ subset: [IPodTrack]? = nil) {
         guard !running else { return }
@@ -307,6 +1037,26 @@ struct Job: Identifiable {
             selectedPlaylistID = newID
             infoBanner = "Created playlist '\(name)'."
         } catch { message = error.localizedDescription }
+    }
+
+    func importM3UPlaylist() {
+        guard !running, let vol = ipodVolume else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select an .m3u or .m3u8 playlist file to push & create on \(vol.lastPathComponent)"
+        guard panel.runModal() == .OK, let m3uURL = panel.url else { return }
+        guard let parsed = Gamdl.parseM3UFile(at: m3uURL) else {
+            message = "No readable audio entries were found in '\(m3uURL.lastPathComponent)'."
+            return
+        }
+        let existingFiles = parsed.trackURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingFiles.isEmpty else {
+            message = "Audio files referenced by '\(parsed.name)' could not be found on disk."
+            return
+        }
+        pushURLsToIPod(existingFiles, volume: vol, playlistName: parsed.name)
     }
 
     func deleteSelectedPlaylist(_ playlist: IPodPlaylist) {
@@ -417,6 +1167,7 @@ struct Job: Identifiable {
             return
         }
         let targets = tracks.filter { incompatibleTrackIDs.contains($0.id) }
+        let wantSC = autoSoundCheck
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-fix-\(UUID().uuidString)")
         running = true; stopping = false; message = ""
         Task {
@@ -434,7 +1185,11 @@ struct Job: Identifiable {
                     let conv = try await worker.run(ffmpeg, Conversion.arguments(source: src, output: staged, preset: .ipod, info: srcInfo, overwrite: true))
                     guard conv.status == 0 else { throw failure(conv.stderr) }
                     let newProbe = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
-                    fixed.append((staged, try MediaInfo.parse(newProbe.stdout)))
+                    var newInfo = try MediaInfo.parse(newProbe.stdout)
+                    if wantSC && newInfo.soundCheck == 0 {
+                        newInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: staged) ?? 0
+                    }
+                    fixed.append((staged, newInfo))
                 }
                 _ = try await syncTracksToIPod(fixed, volume: vol, overwrite: true) { _, _, _ in }
                 incompatibleTrackIDs = []
@@ -488,6 +1243,18 @@ struct Job: Identifiable {
         }
     }
 
+    func insertSongLinkInDraft(_ track: IPodTrack) {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let qSong = track.title.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let snippet = "<a href=\"ipod:music?song=\(qSong)\">▶ \(track.title) — \(track.artist)</a>"
+        if draftNoteBody.isEmpty {
+            draftNoteBody = snippet
+        } else {
+            draftNoteBody += "\n" + snippet
+        }
+    }
+
     func deleteNote(_ note: IPodNote) {
         do {
             try IPod.deleteNote(note)
@@ -519,11 +1286,12 @@ struct Job: Identifiable {
         pushURLsToIPod(files, volume: vol)
     }
 
-    private func pushURLsToIPod(_ files: [URL], volume vol: URL) {
+    private func pushURLsToIPod(_ files: [URL], volume vol: URL, playlistName: String? = nil) {
         guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
             message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return
         }
         let allowOverwrite = overwrite
+        let wantSC = autoSoundCheck
         running = true; stopping = false; message = ""; infoBanner = "Preparing \(files.count) track\(files.count == 1 ? "" : "s") for \(vol.lastPathComponent)…"
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-ipod-\(UUID().uuidString)")
         Task {
@@ -536,8 +1304,11 @@ struct Job: Identifiable {
                     let worker = CommandRunner(); runner = worker
                     let res = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
                     guard res.status == 0 else { throw failure(res.stderr) }
-                    let info = try MediaInfo.parse(res.stdout)
+                    var info = try MediaInfo.parse(res.stdout)
                     if info.isIPodCompatible {
+                        if wantSC && info.soundCheck == 0 {
+                            info.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: file, runner: worker) ?? 0
+                        }
                         prepared.append((file, info))
                     } else {
                         infoBanner = "Converting \(i + 1)/\(files.count) to 16-bit / 44.1 kHz ALAC · \(file.lastPathComponent)"
@@ -545,15 +1316,25 @@ struct Job: Identifiable {
                         let conv = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staged, preset: .ipod, info: info, overwrite: true))
                         guard conv.status == 0 else { throw failure(conv.stderr) }
                         let reProbed = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
-                        let convertedInfo = (reProbed.status == 0 ? try? MediaInfo.parse(reProbed.stdout) : nil) ?? info
+                        var convertedInfo = (reProbed.status == 0 ? try? MediaInfo.parse(reProbed.stdout) : nil) ?? info
+                        if wantSC && convertedInfo.soundCheck == 0 {
+                            convertedInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: staged, runner: worker) ?? 0
+                        }
                         prepared.append((staged, convertedInfo))
                     }
                 }
-                let result = try await syncTracksToIPod(prepared, volume: vol, overwrite: allowOverwrite) { done, total, title in
+                let synced = try await syncTracksToIPodWithIDs(prepared, volume: vol, overwrite: allowOverwrite) { done, total, title in
                     Task { @MainActor in self.infoBanner = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)" }
                 }
-                reloadIPodData()
-                infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: result)
+                if let playlistName, !synced.trackIDs.isEmpty {
+                    let plID = try IPod.upsertPlaylist(name: playlistName, trackIDs: synced.trackIDs, on: vol)
+                    reloadIPodData()
+                    selectedPlaylistID = plID
+                    infoBanner = "\(formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)) Synced playlist '\(playlistName)'."
+                } else {
+                    reloadIPodData()
+                    infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)
+                }
             } catch {
                 infoBanner = stopping ? "iPod transfer cancelled." : ""
                 if !stopping { message = error.localizedDescription }
@@ -575,8 +1356,17 @@ struct Job: Identifiable {
         overwrite: Bool,
         progress: @escaping @Sendable (Int, Int, String) -> Void
     ) async throws -> IPodSyncResult {
+        try await syncTracksToIPodWithIDs(items, volume: volume, overwrite: overwrite, progress: progress).result
+    }
+
+    private nonisolated func syncTracksToIPodWithIDs(
+        _ items: [(url: URL, info: MediaInfo)],
+        volume: URL,
+        overwrite: Bool,
+        progress: @escaping @Sendable (Int, Int, String) -> Void
+    ) async throws -> (result: IPodSyncResult, trackIDs: [UInt32]) {
         try await Task.detached(priority: .userInitiated) {
-            try IPod.push(files: items, to: volume, overwrite: overwrite, progress: progress)
+            try IPod.pushWithTrackIDs(files: items, to: volume, overwrite: overwrite, progress: progress)
         }.value
     }
 
@@ -601,6 +1391,7 @@ struct Job: Identifiable {
                 jobs.append(Job(source: url))
             }
             section = .addMusic
+            addPane = .queue
         }
     }
 
@@ -610,6 +1401,7 @@ struct Job: Identifiable {
                 jobs.append(Job(source: url))
             }
             urlInput = ""; message = ""
+            addPane = .queue
         } catch { message = error.localizedDescription }
     }
 
@@ -642,20 +1434,27 @@ struct Job: Identifiable {
 
     func start() {
         guard !running else { return }
-        guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else { message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return }
+        guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
+            message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return
+        }
         let needsGamdl = jobs.contains { $0.state == "Waiting" && !$0.source.isFileURL }
         let gamdl = needsGamdl ? Gamdl.discover() : nil
-        if needsGamdl && gamdl == nil { message = "Gamdl is required for Apple Music URLs. Install it with 'pipx install gamdl', then try again."; return }
+        if needsGamdl && gamdl == nil {
+            message = "Gamdl is required for Apple Music URLs. Install it with 'pipx install gamdl', then try again."; return
+        }
         let targetIPod = pushToIPod ? ipodVolume : nil
-        if pushToIPod && targetIPod == nil { message = "Connect your iPod or turn off 'Push to iPod' before starting."; return }
+        if pushToIPod && targetIPod == nil {
+            message = "Connect your iPod or turn off 'Push to iPod' before starting."; return
+        }
         running = true; stopping = false; message = ""; infoBanner = ""
-        let chosenPreset = preset, root = output, allowOverwrite = overwrite
+        let chosenPreset = preset, root = output, allowOverwrite = overwrite, wantSC = autoSoundCheck
         Task {
             while !stopping, let index = jobs.firstIndex(where: { $0.state == "Waiting" }) {
                 var stagingDir: URL?
                 var temporary: URL?
                 do {
                     let sources: [URL]
+                    var discoveredM3Us = [ParsedM3UPlaylist]()
                     if jobs[index].source.isFileURL {
                         sources = [jobs[index].source]
                     } else {
@@ -668,7 +1467,11 @@ struct Job: Identifiable {
                         stagingDir = stage
                         let tracker = GamdlProgressTracker()
                         let dl = CommandRunner(); runner = dl
-                        let downloaded = try await dl.run(gamdl!, Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset, overwrite: allowOverwrite), environment: Gamdl.environment()) { chunk in
+                        let downloaded = try await dl.run(
+                            gamdl!,
+                            Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset, overwrite: allowOverwrite),
+                            environment: Gamdl.environment()
+                        ) { chunk in
                             let snap = tracker.ingest(chunk)
                             Task { @MainActor in
                                 if snap.authenticated { self.gamdlAuthenticated = true }
@@ -682,12 +1485,19 @@ struct Job: Identifiable {
                             throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: Gamdl.errorMessage(stdout: downloaded.stdout, stderr: downloaded.stderr)])
                         }
                         sources = Gamdl.downloadedFiles(in: stage)
-                        guard !sources.isEmpty else { throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."]) }
+                        discoveredM3Us = Gamdl.discoveredPlaylists(in: stage)
+                        guard !sources.isEmpty else {
+                            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."])
+                        }
                     }
+
                     var outputs = [URL]()
                     var convertedInfos = [(url: URL, info: MediaInfo)]()
+                    var sourceIndexByPath = [String: Int]()
                     var reusedExisting = 0
+
                     for (offset, file) in sources.enumerated() {
+                        sourceIndexByPath[file.standardizedFileURL.path.lowercased()] = offset
                         jobs[index].state = "Inspecting"
                         jobs[index].status = sources.count > 1 ? "Inspecting \(offset + 1) of \(sources.count) · \(file.lastPathComponent)" : "Inspecting \(file.lastPathComponent)"
                         let worker = CommandRunner(); runner = worker
@@ -702,7 +1512,10 @@ struct Job: Identifiable {
                             reusedExisting += 1
                             outputs.append(target)
                             let existingProbe = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
-                            let existingInfo = (existingProbe.status == 0 ? try? MediaInfo.parse(existingProbe.stdout) : nil) ?? info
+                            var existingInfo = (existingProbe.status == 0 ? try? MediaInfo.parse(existingProbe.stdout) : nil) ?? info
+                            if wantSC && existingInfo.soundCheck == 0 && targetIPod != nil {
+                                existingInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: target, runner: worker) ?? 0
+                            }
                             convertedInfos.append((target, existingInfo))
                             jobs[index].progress = Double(offset + 1) / Double(sources.count)
                             continue
@@ -730,22 +1543,54 @@ struct Job: Identifiable {
                         }
                         temporary = nil; outputs.append(target)
                         let finalProbe = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
-                        let finalInfo = (finalProbe.status == 0 ? try? MediaInfo.parse(finalProbe.stdout) : nil) ?? info
+                        var finalInfo = (finalProbe.status == 0 ? try? MediaInfo.parse(finalProbe.stdout) : nil) ?? info
+                        if wantSC && finalInfo.soundCheck == 0 && targetIPod != nil {
+                            finalInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: target, runner: worker) ?? 0
+                        }
                         convertedInfos.append((target, finalInfo))
                         jobs[index].progress = (base + 1) / total
                     }
+
                     jobs[index].convertedFiles = outputs
                     jobs[index].output = outputs.count == 1 ? outputs[0] : outputs.first?.deletingLastPathComponent()
+
                     if let vol = targetIPod {
                         jobs[index].state = "Syncing iPod"
-                        let syncRes = try await syncTracksToIPod(convertedInfos, volume: vol, overwrite: allowOverwrite) { done, total, title in
+                        let synced = try await syncTracksToIPodWithIDs(convertedInfos, volume: vol, overwrite: allowOverwrite) { done, total, title in
                             Task { @MainActor in
                                 self.jobs[index].progress = total > 0 ? Double(done) / Double(total) : nil
                                 self.jobs[index].status = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)"
                             }
                         }
+
+                        var syncedPlaylistNames = [String]()
+                        for m3u in discoveredM3Us {
+                            let orderedIDs = m3u.trackURLs.compactMap { url -> UInt32? in
+                                guard let idx = sourceIndexByPath[url.standardizedFileURL.path.lowercased()],
+                                      synced.trackIDs.indices.contains(idx) else { return nil }
+                                return synced.trackIDs[idx]
+                            }
+                            if !orderedIDs.isEmpty {
+                                _ = try? IPod.upsertPlaylist(name: m3u.name, trackIDs: orderedIDs, on: vol)
+                                syncedPlaylistNames.append(m3u.name)
+                            }
+                        }
+                        if discoveredM3Us.isEmpty && Gamdl.isPlaylistURL(jobs[index].source) && !synced.trackIDs.isEmpty {
+                            let fallbackName = jobs[index].source.pathComponents
+                                .dropLast()
+                                .last
+                                .map { $0.replacingOccurrences(of: "-", with: " ").capitalized } ?? "Apple Music Playlist"
+                            _ = try? IPod.upsertPlaylist(name: fallbackName, trackIDs: synced.trackIDs, on: vol)
+                            syncedPlaylistNames.append(fallbackName)
+                        }
+
                         reloadIPodData()
-                        jobs[index].status = formatIPodSummary(volumeName: vol.lastPathComponent, result: syncRes)
+                        let baseSummary = formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)
+                        if !syncedPlaylistNames.isEmpty {
+                            jobs[index].status = "\(baseSummary) Playlist: \(syncedPlaylistNames.joined(separator: ", "))"
+                        } else {
+                            jobs[index].status = baseSummary
+                        }
                     } else if reusedExisting == outputs.count {
                         jobs[index].status = "Already downloaded (enable 'Overwrite existing files' to replace)"
                     } else if reusedExisting > 0 {

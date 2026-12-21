@@ -12,8 +12,9 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testCancellationAndSeparateStreams()
         tests.testSafePaths()
         try await tests.testGamdlWrapper()
+        try await tests.testCatalogM3UAndSoundCheck()
         try await tests.testIPodSyncAndDatabase()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, stock iPod iTunesDB sync")
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, stock iPod iTunesDB sync")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -114,6 +115,94 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let run = try await CommandRunner().run(mockGamdl, Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod), environment: Gamdl.environment())
         XCTAssertEqual(run.status, 0)
         XCTAssertEqual(Gamdl.downloadedFiles(in: dir).map(\.lastPathComponent), ["01 Downloaded.m4a"])
+    }
+
+    func testCatalogM3UAndSoundCheck() async throws {
+        // Sound Check math & tag parsers
+        XCTAssertEqual(SoundCheck.fromGainDB(0.0), 1000)
+        XCTAssertEqual(SoundCheck.parseITunNORM(" 000003E8 000003E8 000009C4"), 1000)
+        XCTAssertEqual(SoundCheck.parseReplayGain("-6.0 dB"), 3981)
+        XCTAssertEqual(SoundCheck.formattedDB(1000), "+0.0 dB")
+        let sampleEbu = """
+        [Parsed_ebur128_0 @ 0x1] Summary:
+          Integrated loudness:
+            I:         -19.0 LUFS
+        """
+        let lufs = try XCTUnwrap(SoundCheck.parseIntegratedLUFS(sampleEbu))
+        XCTAssertEqual(lufs, -19.0)
+        XCTAssertEqual(SoundCheck.fromLUFS(lufs), 501)
+
+        let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let toneURL = dir.appendingPathComponent("tone.m4a")
+        _ = try await CommandRunner().run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "alac", toneURL.path])
+        let measuredSC = try XCTUnwrap(await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: toneURL))
+        XCTAssertTrue(measuredSC > 0)
+
+        // Playlist URL auto-enables --save-playlist & M3U parser preserves order
+        let plURL = try XCTUnwrap(try Gamdl.parseURLs("https://music.apple.com/us/playlist/classics/pl.0123456789abcdef0123456789abcdef").first)
+        XCTAssertTrue(Gamdl.isPlaylistURL(plURL))
+        XCTAssertTrue(Gamdl.arguments(url: plURL, outputDir: dir, preset: .ipod).contains("--save-playlist"))
+
+        let subDir = dir.appendingPathComponent("Albums")
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let fA = subDir.appendingPathComponent("01 First.m4a")
+        let fB = subDir.appendingPathComponent("02 Second.m4a")
+        try Data().write(to: fA)
+        try Data().write(to: fB)
+        let m3uURL = dir.appendingPathComponent("Roadtrip.m3u8")
+        try Data("#EXTM3U\n#PLAYLIST:French Touch Mix\n#EXTINF:200,First\nAlbums/02 Second.m4a\nAlbums/01 First.m4a\n".utf8).write(to: m3uURL)
+        let m3us = Gamdl.discoveredPlaylists(in: dir)
+        XCTAssertEqual(m3us.count, 1)
+        XCTAssertEqual(m3us[0].name, "French Touch Mix")
+        XCTAssertEqual(m3us[0].trackURLs.map(\.lastPathComponent), ["02 Second.m4a", "01 First.m4a"])
+
+        // Apple Music / iTunes Catalog JSON parser
+        let catalogJSON = Data("""
+        {
+          "resultCount": 2,
+          "results": [
+            {
+              "wrapperType": "collection",
+              "collectionId": 697194953,
+              "artistName": "Daft Punk",
+              "collectionName": "Discovery",
+              "collectionViewUrl": "https://music.apple.com/fr/album/discovery/697194953?uo=4",
+              "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg",
+              "trackCount": 14,
+              "releaseDate": "2001-03-07T08:00:00Z",
+              "primaryGenreName": "Electronic"
+            },
+            {
+              "wrapperType": "track",
+              "trackId": 697195787,
+              "collectionId": 697194953,
+              "artistName": "Daft Punk",
+              "collectionName": "Discovery",
+              "trackName": "One More Time",
+              "trackViewUrl": "https://music.apple.com/fr/album/one-more-time/697194953?i=697195787&uo=4",
+              "previewUrl": "https://audio-ssl.itunes.apple.com/itunes-assets/preview.m4a",
+              "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg",
+              "trackTimeMillis": 320000,
+              "releaseDate": "2000-11-30T08:00:00Z",
+              "primaryGenreName": "Dance"
+            }
+          ]
+        }
+        """.utf8)
+        let catalog = try Gamdl.parseCatalogJSON(catalogJSON)
+        XCTAssertEqual(catalog.count, 2)
+        XCTAssertEqual(catalog[0].kind, .album)
+        XCTAssertEqual(catalog[0].appleMusicURL.absoluteString, "https://music.apple.com/fr/album/discovery/697194953")
+        XCTAssertTrue(catalog[0].artworkURL?.absoluteString.contains("300x300bb") == true)
+        XCTAssertEqual(catalog[1].kind, .song)
+        XCTAssertEqual(catalog[1].appleMusicURL.absoluteString, "https://music.apple.com/fr/song/697195787")
+        XCTAssertEqual(catalog[1].durationFormatted, "5:20")
+        XCTAssertNotEqual(catalog[1].previewURL, nil)
+        XCTAssertEqual(try Gamdl.parseURLs("\(catalog[0].appleMusicURL)\n\(catalog[1].appleMusicURL)").count, 2)
     }
     func testIPodSyncAndDatabase() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -244,10 +333,64 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try IPod.restoreSnapshot(snap, on: fakeIPod)
         XCTAssertEqual((try IPod.loadLibrary(from: fakeIPod)).tracks.count, 2)
 
-        // Verify 4th-gen Notes manager
+        // Verify 4th-gen Notes manager & Pocket Lyrics pagination (< 4096 bytes)
         let note = try IPod.saveNote(title: "Setlist", content: "1. One More Time\n2. Aerodynamic", on: fakeIPod)
         XCTAssertEqual(IPod.listNotes(on: fakeIPod).map(\.name), ["Setlist"])
         try IPod.deleteNote(note)
         XCTAssertTrue(IPod.listNotes(on: fakeIPod).isEmpty)
+
+        // Verify pushWithTrackIDs, upsertPlaylist, Tag Editor, Sound Check & Listening Stats
+        let reSyncWithIDs = try IPod.pushWithTrackIDs(files: [(track1, info1)], to: fakeIPod, overwrite: false)
+        XCTAssertEqual(reSyncWithIDs.trackIDs.count, 1)
+        let upsertedID = try IPod.upsertPlaylist(name: "Road Mix", trackIDs: reSyncWithIDs.trackIDs, on: fakeIPod)
+        let upsertedAgain = try IPod.upsertPlaylist(name: "road mix", trackIDs: reSyncWithIDs.trackIDs, on: fakeIPod)
+        XCTAssertEqual(upsertedID, upsertedAgain)
+
+        let targetTrackID = reSyncWithIDs.trackIDs[0]
+        _ = try IPod.applySoundCheck([targetTrackID: 2500], on: fakeIPod)
+        let editedCount = try IPod.updateTracksMetadata(
+            ids: [targetTrackID],
+            patch: IPodTrackMetadataPatch(
+                title: "One More Time (Club Mix)",
+                artist: "Daft Punk",
+                album: "Homework / Discovery",
+                genre: "French House",
+                year: 2001,
+                rating: 100,
+                compilation: true,
+                skipWhenShuffling: true,
+                rememberPosition: true
+            ),
+            on: fakeIPod
+        )
+        XCTAssertEqual(editedCount, 1)
+
+        let libEdited = try IPod.loadLibrary(from: fakeIPod)
+        let editedTrack = try XCTUnwrap(libEdited.tracks.first { $0.id == targetTrackID })
+        XCTAssertEqual(editedTrack.title, "One More Time (Club Mix)")
+        XCTAssertEqual(editedTrack.album, "Homework / Discovery")
+        XCTAssertEqual(editedTrack.genre, "French House")
+        XCTAssertEqual(editedTrack.stars, 5)
+        XCTAssertEqual(editedTrack.soundCheck, 2500)
+        XCTAssertTrue(editedTrack.compilation)
+        XCTAssertTrue(editedTrack.isAudiobookMode)
+
+        let stats = IPod.listeningStats(from: libEdited.tracks)
+        XCTAssertEqual(stats.totalTracks, libEdited.tracks.count)
+        XCTAssertEqual(stats.ratedTracksCount, 1)
+        XCTAssertEqual(stats.soundCheckTracksCount, 1)
+        XCTAssertEqual(stats.audiobookTracksCount, 1)
+        XCTAssertEqual(stats.topArtists.first?.title, "Daft Punk")
+
+        let longLyrics = Array(repeating: "One more time, we're gonna celebrate — oh yeah, all right, don't stop the dancing!", count: 75).joined(separator: "\n")
+        let exportedLyrics = try IPod.exportPocketLyrics([(editedTrack, longLyrics)], on: fakeIPod)
+        XCTAssertTrue(exportedLyrics.count >= 2)
+        for page in exportedLyrics {
+            XCTAssertTrue(page.content.utf8.count <= 4096)
+            XCTAssertTrue(page.name.hasPrefix("Lyrics/"))
+        }
+        XCTAssertTrue(exportedLyrics[0].content.contains("ipod:music?song="))
+        XCTAssertTrue(exportedLyrics[0].content.contains("Next Page"))
+        XCTAssertEqual(IPod.listNotes(on: fakeIPod).count, exportedLyrics.count)
     }
 }

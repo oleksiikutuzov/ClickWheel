@@ -6,6 +6,44 @@ struct GamdlProgress: Equatable, Sendable {
     var status = ""
 }
 
+enum CatalogEntity: String, CaseIterable, Identifiable, Sendable {
+    case album = "Albums"
+    case song = "Songs"
+    var id: String { rawValue }
+    var apiEntity: String {
+        switch self {
+        case .album: return "album"
+        case .song: return "song"
+        }
+    }
+}
+
+struct CatalogItem: Identifiable, Equatable, Sendable {
+    var id: String
+    var kind: CatalogEntity
+    var title: String
+    var artist: String
+    var album: String
+    var genre: String
+    var year: String
+    var trackCount: Int
+    var durationMs: Int
+    var appleMusicURL: URL
+    var artworkURL: URL?
+    var previewURL: URL?
+
+    var durationFormatted: String {
+        guard durationMs > 0 else { return "" }
+        let sec = durationMs / 1000
+        return String(format: "%d:%02d", sec / 60, sec % 60)
+    }
+}
+
+struct ParsedM3UPlaylist: Equatable, Sendable {
+    var name: String
+    var trackURLs: [URL]
+}
+
 final class GamdlProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = ""
@@ -109,6 +147,7 @@ enum Gamdl {
         pattern: #"(?:\x1B\[[0-9;?]*[A-Za-z]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\))"#
     )
     private static let audioExtensions: Set<String> = ["m4a", "mp4", "aac", "flac", "mp3", "wav", "alac"]
+    private static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
 
     static func discover() -> URL? { Conversion.discover("gamdl") }
 
@@ -139,21 +178,29 @@ enum Gamdl {
         return urls
     }
 
+    static func isPlaylistURL(_ url: URL) -> Bool {
+        let parts = url.pathComponents.map { $0.lowercased() }
+        return parts.contains("playlist")
+    }
+
     static func label(for url: URL) -> String {
         let parts = url.pathComponents.filter { $0 != "/" }
         if parts.count >= 4 { return "\(parts[2]) (\(parts[1]))" }
+        if parts.count == 3 { return "\(parts[2]) (\(parts[1]))" }
         return url.absoluteString
     }
 
-    static func arguments(url: URL, outputDir: URL, preset: Preset, overwrite: Bool = false) -> [String] {
+    static func arguments(url: URL, outputDir: URL, preset: Preset, overwrite: Bool = false, savePlaylist: Bool? = nil) -> [String] {
         let codecs = preset == .aac ? "aac,aac-web" : "alac-lossless,alac,aac"
+        let wantPlaylist = savePlaylist ?? isPlaylistURL(url)
         return [
             "rip",
             "--output-dir", outputDir.path,
             "--song-codec-priority", codecs,
             "--artist-auto-select", "main-albums",
             overwrite ? "--overwrite" : "--no-overwrite", "--no-tracebacks",
-            "--no-database", "--no-lyrics-file", "--no-save-cover", "--no-save-playlist",
+            "--no-database", "--no-lyrics-file", "--no-save-cover",
+            wantPlaylist ? "--save-playlist" : "--no-save-playlist",
             "--", url.absoluteString
         ]
     }
@@ -173,6 +220,196 @@ enum Gamdl {
         }
         return files.sorted { $0.path < $1.path }
     }
+
+    // MARK: - M3U / M3U8 Playlist Parsing
+
+    static func parseM3UFile(at m3uURL: URL) -> ParsedM3UPlaylist? {
+        guard let content = (try? String(contentsOf: m3uURL, encoding: .utf8))
+                ?? (try? String(contentsOf: m3uURL, encoding: .isoLatin1)) else { return nil }
+        let baseDir = m3uURL.deletingLastPathComponent()
+        var playlistTitle = m3uURL.deletingPathExtension().lastPathComponent
+        var resolved = [URL]()
+
+        for raw in content.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.uppercased().hasPrefix("#PLAYLIST:") {
+                let candidate = line.dropFirst("#PLAYLIST:".count).trimmingCharacters(in: .whitespaces)
+                if !candidate.isEmpty { playlistTitle = candidate }
+                continue
+            }
+            if line.hasPrefix("#") { continue }
+
+            let candidateURL: URL
+            if line.lowercased().hasPrefix("file://"), let fURL = URL(string: line) {
+                candidateURL = fURL.standardizedFileURL
+            } else if line.hasPrefix("/") {
+                candidateURL = URL(fileURLWithPath: line).standardizedFileURL
+            } else {
+                let decoded = line.removingPercentEncoding ?? line
+                let direct = URL(fileURLWithPath: line, relativeTo: baseDir).standardizedFileURL
+                if FileManager.default.fileExists(atPath: direct.path) {
+                    candidateURL = direct
+                } else {
+                    candidateURL = URL(fileURLWithPath: decoded, relativeTo: baseDir).standardizedFileURL
+                }
+            }
+            if audioExtensions.contains(candidateURL.pathExtension.lowercased()) {
+                resolved.append(candidateURL)
+            }
+        }
+        guard !resolved.isEmpty else { return nil }
+        return ParsedM3UPlaylist(name: playlistTitle, trackURLs: resolved)
+    }
+
+    static func discoveredPlaylists(in directory: URL) -> [ParsedM3UPlaylist] {
+        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: []) else { return [] }
+        var m3uFiles = [URL]()
+        for case let file as URL in enumerator {
+            if file.lastPathComponent.hasPrefix(".") {
+                enumerator.skipDescendants()
+                continue
+            }
+            if playlistExtensions.contains(file.pathExtension.lowercased()) {
+                m3uFiles.append(file)
+            }
+        }
+        return m3uFiles
+            .sorted { $0.path < $1.path }
+            .compactMap { parseM3UFile(at: $0) }
+    }
+
+    // MARK: - Apple Music / iTunes Catalog Search
+
+    static func storefront(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        let configURL = homeDirectory.appendingPathComponent(".gamdl/config.yml")
+        if let text = try? String(contentsOf: configURL, encoding: .utf8) {
+            for raw in text.components(separatedBy: .newlines) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("storefront:") {
+                    let val = String(line.dropFirst("storefront:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                        .lowercased()
+                    if val.count == 2, val.allSatisfy({ $0.isLetter }) { return val }
+                }
+            }
+        }
+        if let region = Locale.current.region?.identifier.lowercased(),
+           region.count == 2, region.allSatisfy({ $0.isLetter }) {
+            return region
+        }
+        return "us"
+    }
+
+    static func parseCatalogJSON(_ data: Data, fallbackCountry: String = "us") throws -> [CatalogItem] {
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let results = root["results"] as? [[String: Any]] ?? []
+        let cc = fallbackCountry.lowercased()
+        var items = [CatalogItem]()
+
+        for entry in results {
+            let wrapper = (entry["wrapperType"] as? String ?? "").lowercased()
+            let artist = (entry["artistName"] as? String ?? "Unknown Artist").trimmingCharacters(in: .whitespacesAndNewlines)
+            let genre = entry["primaryGenreName"] as? String ?? ""
+            let year = String((entry["releaseDate"] as? String ?? "").prefix(4))
+            let artRaw = (entry["artworkUrl100"] as? String ?? entry["artworkUrl60"] as? String)?
+                .replacingOccurrences(of: "100x100bb", with: "300x300bb")
+                .replacingOccurrences(of: "60x60bb", with: "300x300bb")
+            let artURL = artRaw.flatMap(URL.init(string:))
+            let previewURL = (entry["previewUrl"] as? String).flatMap(URL.init(string:))
+
+            if wrapper == "track", let trackID = (entry["trackId"] as? NSNumber)?.int64Value {
+                let title = (entry["trackName"] as? String ?? "Track \(trackID)").trimmingCharacters(in: .whitespacesAndNewlines)
+                let album = (entry["collectionName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let dur = (entry["trackTimeMillis"] as? NSNumber)?.intValue ?? 0
+                let count = (entry["trackCount"] as? NSNumber)?.intValue ?? 1
+                let storeCC = extractStorefront(from: entry["trackViewUrl"] as? String) ?? cc
+                guard let url = URL(string: "https://music.apple.com/\(storeCC)/song/\(trackID)") else { continue }
+                items.append(CatalogItem(
+                    id: "song-\(trackID)",
+                    kind: .song,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    genre: genre,
+                    year: year,
+                    trackCount: count,
+                    durationMs: dur,
+                    appleMusicURL: url,
+                    artworkURL: artURL,
+                    previewURL: previewURL
+                ))
+            } else if wrapper == "collection", let collectionID = (entry["collectionId"] as? NSNumber)?.int64Value {
+                let title = (entry["collectionName"] as? String ?? "Album \(collectionID)").trimmingCharacters(in: .whitespacesAndNewlines)
+                let count = (entry["trackCount"] as? NSNumber)?.intValue ?? 0
+                let storeCC = extractStorefront(from: entry["collectionViewUrl"] as? String) ?? cc
+                let cleanURL: URL?
+                if let rawView = entry["collectionViewUrl"] as? String,
+                   var comps = URLComponents(string: rawView) {
+                    comps.query = nil
+                    comps.fragment = nil
+                    comps.scheme = "https"
+                    if let candidate = comps.url, (try? parseURLs(candidate.absoluteString).first) != nil {
+                        cleanURL = candidate
+                    } else {
+                        cleanURL = URL(string: "https://music.apple.com/\(storeCC)/album/\(collectionID)")
+                    }
+                } else {
+                    cleanURL = URL(string: "https://music.apple.com/\(storeCC)/album/\(collectionID)")
+                }
+                guard let url = cleanURL else { continue }
+                items.append(CatalogItem(
+                    id: "album-\(collectionID)",
+                    kind: .album,
+                    title: title,
+                    artist: artist,
+                    album: title,
+                    genre: genre,
+                    year: year,
+                    trackCount: count,
+                    durationMs: 0,
+                    appleMusicURL: url,
+                    artworkURL: artURL,
+                    previewURL: nil
+                ))
+            }
+        }
+        return items
+    }
+
+    private static func extractStorefront(from urlString: String?) -> String? {
+        guard let urlString, let url = URL(string: urlString) else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        if let first = parts.first?.lowercased(), first.count == 2, first.allSatisfy({ $0.isLetter }) {
+            return first
+        }
+        return nil
+    }
+
+    static func searchCatalog(term: String, entity: CatalogEntity, country: String? = nil, limit: Int = 24) async throws -> [CatalogItem] {
+        let q = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let cc = (country ?? storefront()).lowercased()
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "term", value: q),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: entity.apiEntity),
+            URLQueryItem(name: "country", value: cc),
+            URLQueryItem(name: "limit", value: "\(max(1, min(50, limit)))")
+        ]
+        guard let url = comps.url else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Apple Music catalog search returned HTTP \(http.statusCode)."])
+        }
+        return try parseCatalogJSON(data, fallbackCountry: cc)
+    }
+
+    // MARK: - Authentication
 
     static func isAuthenticated(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         var authFile = homeDirectory.appendingPathComponent(".gamdl/apple-auth.json")

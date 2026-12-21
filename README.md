@@ -1,14 +1,14 @@
 # GrooveDock
 
-Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio converter for Apple Silicon. Built for stock-firmware Click Wheel iPods (including the 4th-gen monochrome iPod) with direct binary `iTunesDB` management, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion.
+Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio converter for Apple Silicon (with native macOS 26+ Liquid Glass UI). Built for stock-firmware Click Wheel iPods (including the 4th-gen monochrome iPod) with direct binary `iTunesDB` management, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion.
 
 ## Features
 
-- **iPod Overview, Diagnostics & Repair:** Auto-detects mounted stock iPods (`iPod_Control`), reads hardware/firmware details (`SysInfo`) and storage usage, merges Click Wheel **Play Counts / Ratings** and **On-The-Go** playlists into `iTunesDB`, recovers orphaned files in `iPod_Control/Music`, prunes missing-file entries, audits/converts incompatible 24-bit or >44.1 kHz tracks in-place, and manages timestamped `iTunesDB` snapshots.
-- **Music Library:** Browse, search, sort, and preview-play songs directly off the iPod; delete tracks cleanly from both `iTunesDB` and disk; or **extract music off the iPod back onto your Mac** into organized `Artist/Album/01 Title.m4a` folders.
-- **Playlists:** View the Master Library and playlists, create/delete playlists, add or remove songs, and extract playlists to your Mac.
-- **Add & Download (`gamdl` + Local Audio):** Paste Apple Music URLs (using your installed `gamdl` with Terminal authentication) or add local DRM-free files/folders, convert to 4G-compatible stereo **ALAC 16-bit / 44.1 kHz** (or original ALAC / AAC 256 kbps), and automatically push to your iPod. Also supports **Push Files…** to transfer already-downloaded folders directly.
-- **Notes (`/Notes`):** Create, edit, and delete plain-text notes readable on 4th-gen monochrome iPod screens (with 4 KB firmware limit indicator).
+- **iPod Overview, Health, Sound Check & Listening Stats:** Auto-detects mounted stock iPods (`iPod_Control`), reads hardware/firmware details (`SysInfo`), merges Click Wheel **Play Counts / Ratings** and **On-The-Go** playlists into `iTunesDB`, recovers orphaned files, prunes dead entries, audits/converts incompatible >44.1 kHz or 24-bit tracks in-place, levels **Sound Check** loudness via `ffmpeg` (`ebur128`), displays **Click Wheel Listening Stats** (Top Artists, Albums, Songs, and Genres), and manages `iTunesDB` snapshots.
+- **Music Library (Songs Table, Album Art Grid & 3-Pane Column Browser):** Browse by searchable track table, **Album Cover Art Grid** (reading embedded cover art directly off the iPod via `AVFoundation`), or classic iTunes **Genre → Artist → Album** column browser. Includes a seekable Now Playing bar with prev/next queue, inline 1–5 ★ star ratings, an embedded **Lyrics Popover**, and an on-device **Metadata & Tag Editor** (Title, Artist, Album, Genre, Year, Compilation, and Audiobook bookmark/skip-shuffle flags).
+- **Playlists & M3U Sync:** Create, edit, play, or extract Click Wheel playlists, import local `.m3u` / `.m3u8` playlists directly onto your iPod, and automatically sync Apple Music playlist URLs into matching iPod playlists.
+- **Add & Download (Apple Music Catalog Search + `gamdl` + Local Audio):** Search albums and songs in the **Apple Music Catalog** with cover art and 30-second audio previews, or paste URLs / add local DRM-free audio folders to convert to 4G-compatible stereo **ALAC 16-bit / 44.1 kHz** (with optional Sound Check leveling) and push straight to your iPod.
+- **Notes & 4G Pocket Lyrics (`/Notes`):** Create and edit plain-text notes (including subfolders) with interactive `<a href="ipod:music?song=...">` Click Wheel play links, or one-click **Generate Pocket Lyrics** to export embedded song lyrics into paginated `< 4 KB` notes readable on 4th-gen monochrome screens.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio conver
 
 ## Build and Test
 
-Run `./scripts/build.sh` to build and ad-hoc sign `dist/GrooveDock.app`. Run `./scripts/test.sh` to execute the automated test suite covering FFmpeg conversion, `gamdl` progress/URL handling, binary `iTunesDB` read/write, playlists, On-The-Go/Play Counts sync, orphan repair, extraction, snapshots, and notes:
+Run `./scripts/test.sh` to execute the automated test suite and `./scripts/build.sh` to build and ad-hoc sign `dist/GrooveDock.app`:
 
 ```zsh
 ./scripts/test.sh

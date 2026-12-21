@@ -32,12 +32,67 @@ struct IPodTrack: Identifiable, Equatable, Sendable {
     var rating: UInt8
     var lastPlayedMac: UInt32
     var dateAddedMac: UInt32
+    var compilation: Bool = false
+    var soundCheck: UInt32 = 0
+    var skipCount: UInt32 = 0
+    var skipWhenShuffling: Bool = false
+    var rememberPosition: Bool = false
+    var hasLyricsFlag: Bool = false
 
     var stars: Int { min(5, max(0, Int(rating) / 20)) }
+    var isAudiobookMode: Bool { skipWhenShuffling && rememberPosition }
+    var effectiveAlbumArtist: String {
+        let trimmed = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? artist : trimmed
+    }
+    var albumKey: String { "\(effectiveAlbumArtist.lowercased())|\(album.lowercased())" }
     var durationFormatted: String {
         let totalSec = Int(durationMs / 1000)
         return String(format: "%d:%02d", totalSec / 60, totalSec % 60)
     }
+}
+
+struct IPodTrackMetadataPatch: Equatable, Sendable {
+    var title: String?
+    var artist: String?
+    var album: String?
+    var albumArtist: String?
+    var genre: String?
+    var composer: String?
+    var year: UInt32?
+    var trackNumber: UInt32?
+    var totalTracks: UInt32?
+    var discNumber: UInt32?
+    var totalDiscs: UInt32?
+    var rating: UInt8?
+    var compilation: Bool?
+    var skipWhenShuffling: Bool?
+    var rememberPosition: Bool?
+    var soundCheck: UInt32?
+}
+
+struct IPodRankedStat: Identifiable, Equatable, Sendable {
+    var id: String { "\(title)|\(subtitle)" }
+    var title: String
+    var subtitle: String
+    var plays: Int
+    var trackCount: Int
+    var listeningSeconds: Double
+}
+
+struct IPodListeningStats: Equatable, Sendable {
+    var totalTracks: Int
+    var playedTracksCount: Int
+    var totalPlays: Int
+    var totalLibrarySeconds: Double
+    var totalListeningSeconds: Double
+    var ratedTracksCount: Int
+    var soundCheckTracksCount: Int
+    var audiobookTracksCount: Int
+    var topArtists: [IPodRankedStat]
+    var topAlbums: [IPodRankedStat]
+    var topTracks: [IPodRankedStat]
+    var topGenres: [IPodRankedStat]
 }
 
 struct IPodPlaylist: Identifiable, Equatable, Sendable {
@@ -92,7 +147,7 @@ struct IPodBackupSnapshot: Identifiable, Equatable, Sendable {
 }
 
 struct IPodNote: Identifiable, Equatable, Sendable {
-    var id: String { url.lastPathComponent }
+    var id: String { url.standardizedFileURL.path }
     var name: String
     var url: URL
     var content: String
@@ -285,6 +340,7 @@ enum IPod {
             guard tLen >= hLen, pos + tLen <= section.count else { break }
 
             let id = section.readUInt32LE(at: pos + 16)
+            let compilation = pos + 30 < section.count ? section[pos + 30] != 0 : false
             let rating = pos + 31 < section.count ? section[pos + 31] : 0
             let fileSize = pos + 40 <= section.count ? section.readUInt32LE(at: pos + 36) : 0
             let durationMs = pos + 44 <= section.count ? section.readUInt32LE(at: pos + 40) : 0
@@ -293,11 +349,16 @@ enum IPod {
             let year = pos + 56 <= section.count ? section.readUInt32LE(at: pos + 52) : 0
             let bitrate = pos + 60 <= section.count ? section.readUInt32LE(at: pos + 56) : 0
             let srate = pos + 64 <= section.count ? section.readUInt16LE(at: pos + 62) : 44100
+            let soundCheck = (hLen >= 80 && pos + 80 <= section.count) ? section.readUInt32LE(at: pos + 76) : 0
             let playCount = pos + 84 <= section.count ? section.readUInt32LE(at: pos + 80) : 0
             let lastPlay = pos + 92 <= section.count ? section.readUInt32LE(at: pos + 88) : 0
             let discNum = pos + 96 <= section.count ? section.readUInt32LE(at: pos + 92) : 0
             let totalDiscs = pos + 100 <= section.count ? section.readUInt32LE(at: pos + 96) : 0
             let dateAdded = pos + 108 <= section.count ? section.readUInt32LE(at: pos + 104) : 0
+            let skipCount = (hLen >= 164 && pos + 160 <= section.count) ? section.readUInt32LE(at: pos + 156) : 0
+            let skipWhenShuffling = (hLen >= 168 && pos + 166 <= section.count) ? section[pos + 165] != 0 : false
+            let rememberPosition = (hLen >= 168 && pos + 167 <= section.count) ? section[pos + 166] != 0 : false
+            let hasLyricsFlag = (hLen >= 180 && pos + 177 <= section.count) ? section[pos + 176] != 0 : false
 
             var strings = [Int: String]()
             var mPos = pos + hLen
@@ -346,7 +407,13 @@ enum IPod {
                 playCount: playCount,
                 rating: rating,
                 lastPlayedMac: lastPlay,
-                dateAddedMac: dateAdded
+                dateAddedMac: dateAdded,
+                compilation: compilation,
+                soundCheck: soundCheck,
+                skipCount: skipCount,
+                skipWhenShuffling: skipWhenShuffling,
+                rememberPosition: rememberPosition,
+                hasLyricsFlag: hasLyricsFlag
             ))
             pos += tLen
         }
@@ -417,6 +484,22 @@ enum IPod {
         overwrite: Bool = false,
         progress: @Sendable (Int, Int, String) -> Void = { _, _, _ in }
     ) throws -> IPodSyncResult {
+        try pushWithTrackIDs(
+            files: files,
+            to: volumeURL,
+            initializeIfNeeded: initializeIfNeeded,
+            overwrite: overwrite,
+            progress: progress
+        ).result
+    }
+
+    static func pushWithTrackIDs(
+        files: [(url: URL, info: MediaInfo)],
+        to volumeURL: URL,
+        initializeIfNeeded: Bool = false,
+        overwrite: Bool = false,
+        progress: @Sendable (Int, Int, String) -> Void = { _, _, _ in }
+    ) throws -> (result: IPodSyncResult, trackIDs: [UInt32]) {
         let fm = FileManager.default
         let (controlDir, musicDir, itunesDir, musicFolders, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: initializeIfNeeded)
         let hadExistingDB = fm.fileExists(atPath: dbURL.path)
@@ -426,6 +509,8 @@ enum IPod {
         var added = 0
         var overwritten = 0
         var skipped = 0
+        var resolvedIDs = [UInt32]()
+        resolvedIDs.reserveCapacity(files.count)
         var newMhits = Data()
         var newMhips = Data()
         var copiedFiles = [URL]()
@@ -444,6 +529,7 @@ enum IPod {
                 if let existing = parsed.tracks[dedupKey] {
                     if !overwrite {
                         skipped += 1
+                        resolvedIDs.append(existing.trackID)
                         continue
                     }
                     if let existingFile = resolveIPodPath(existing.ipodPath, volumeURL: volumeURL),
@@ -469,6 +555,7 @@ enum IPod {
                             macNow: macNow
                         )
                         overwritten += 1
+                        resolvedIDs.append(existing.trackID)
                         continue
                     }
                 }
@@ -507,7 +594,8 @@ enum IPod {
                     position: UInt32(parsed.songCount + added + 1),
                     macNow: macNow
                 ))
-                parsed.tracks[dedupKey] = ExistingTrack(sectionIndex: -1, mhitOffset: 0, ipodPath: ipodPath)
+                parsed.tracks[dedupKey] = ExistingTrack(trackID: trackID, sectionIndex: -1, mhitOffset: 0, ipodPath: ipodPath)
+                resolvedIDs.append(trackID)
                 added += 1
             }
 
@@ -522,7 +610,8 @@ enum IPod {
         }
 
         progress(files.count, files.count, "Done")
-        return IPodSyncResult(added: added, overwritten: overwritten, skipped: skipped, totalTracks: parsed.songCount + added)
+        let res = IPodSyncResult(added: added, overwritten: overwritten, skipped: skipped, totalTracks: parsed.songCount + added)
+        return (res, resolvedIDs)
     }
 
     // MARK: - Delete Tracks
@@ -597,6 +686,78 @@ enum IPod {
         ensureDefaultBackup(originalData: originalData, itunesDir: itunesDir)
         try writeDatabaseAtomically(assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: updatedSections), to: dbURL, in: itunesDir)
         return plid
+    }
+
+    @discardableResult
+    static func upsertPlaylist(name: String, trackIDs: [UInt32], on volumeURL: URL) throws -> UInt64 {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ipodError("Playlist name cannot be empty.") }
+        let existing = try loadLibrary(from: volumeURL).playlists
+        if let match = existing.first(where: { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            try updatePlaylistTracks(playlistID: match.id, trackIDs: trackIDs, on: volumeURL)
+            return match.id
+        }
+        return try createPlaylist(name: trimmed, trackIDs: trackIDs, on: volumeURL)
+    }
+
+    // MARK: - On-Device Metadata, Ratings, Sound Check & Audiobook Mode
+
+    @discardableResult
+    static func updateTracksMetadata(ids: Set<UInt32>, patch: IPodTrackMetadataPatch, on volumeURL: URL) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        _ = try? syncPlayCountsAndOTG(on: volumeURL)
+        let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return 0 }
+        let originalData = try Data(contentsOf: dbURL)
+        let parsed = try parseDatabase(originalData)
+        let macNow = currentMacTime()
+
+        var updatedCount = 0
+        var updatedSections = [Data]()
+
+        for section in parsed.sections {
+            let secHeader = Int(section.readUInt32LE(at: 4))
+            let secType = Int(section.readUInt32LE(at: 12))
+            if secType == 1, secHeader + 12 <= section.count, section.readASCII(at: secHeader) == "mhlt" {
+                let res = patchTracksInSection(section, secHeader: secHeader, ids: ids, patch: patch, macNow: macNow)
+                updatedCount = res.updatedCount
+                updatedSections.append(res.data)
+            } else {
+                updatedSections.append(section)
+            }
+        }
+
+        guard updatedCount > 0 else { return 0 }
+        ensureDefaultBackup(originalData: originalData, itunesDir: itunesDir)
+        try writeDatabaseAtomically(assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: updatedSections), to: dbURL, in: itunesDir)
+        return updatedCount
+    }
+
+    @discardableResult
+    static func applySoundCheck(_ valuesByTrackID: [UInt32: UInt32], on volumeURL: URL) throws -> Int {
+        guard !valuesByTrackID.isEmpty else { return 0 }
+        _ = try? syncPlayCountsAndOTG(on: volumeURL)
+        let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return 0 }
+        let originalData = try Data(contentsOf: dbURL)
+        var parsed = try parseDatabase(originalData)
+        guard let secIdx = parsed.trackSectionIndex else { return 0 }
+
+        var count = 0
+        let macNow = currentMacTime()
+        for entry in scanOrderedMhitOffsets(in: parsed.sections[secIdx]) {
+            guard let sc = valuesByTrackID[entry.trackID], sc > 0 else { continue }
+            let pos = entry.offset
+            let hLen = Int(parsed.sections[secIdx].readUInt32LE(at: pos + 4))
+            guard hLen >= 80, pos + 80 <= parsed.sections[secIdx].count else { continue }
+            parsed.sections[secIdx].writeUInt32LE(sc, at: pos + 76)
+            parsed.sections[secIdx].writeUInt32LE(macNow, at: pos + 32)
+            count += 1
+        }
+        guard count > 0 else { return 0 }
+        ensureDefaultBackup(originalData: originalData, itunesDir: itunesDir)
+        try writeDatabaseAtomically(assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: parsed.sections), to: dbURL, in: itunesDir)
+        return count
     }
 
     static func deletePlaylist(id: UInt64, on volumeURL: URL) throws {
@@ -904,40 +1065,266 @@ enum IPod {
         try writeDatabaseAtomically(data, to: dbURL, in: itunesDir)
     }
 
-    // MARK: - 4th-Gen Notes Manager (/Notes)
+    // MARK: - 4th-Gen Notes Manager (/Notes & Pocket Lyrics)
 
     static func listNotes(on volumeURL: URL) -> [IPodNote] {
         let notesDir = resolveCaseInsensitiveChild(in: volumeURL, named: "Notes") ?? volumeURL.appendingPathComponent("Notes")
-        guard let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: [.isRegularFileKey], options: []) else { return [] }
+        guard let enumerator = FileManager.default.enumerator(at: notesDir, includingPropertiesForKeys: [.isRegularFileKey], options: []) else { return [] }
+        let baseComponents = notesDir.standardizedFileURL.pathComponents
         var notes = [IPodNote]()
-        for url in items.filter({ !$0.lastPathComponent.hasPrefix(".") }).sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+        for case let url as URL in enumerator {
+            if url.lastPathComponent.hasPrefix(".") {
+                enumerator.skipDescendants()
+                continue
+            }
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             let ext = url.pathExtension.lowercased()
             guard ext == "txt" || ext.isEmpty || ext == "linx" else { continue }
             let content = (try? String(contentsOf: url, encoding: .utf8))
                 ?? (try? String(contentsOf: url, encoding: .macOSRoman)) ?? ""
-            notes.append(IPodNote(name: url.deletingPathExtension().lastPathComponent, url: url, content: content))
+            let parts = Array(url.standardizedFileURL.deletingPathExtension().pathComponents.dropFirst(baseComponents.count))
+            let display = parts.isEmpty ? url.deletingPathExtension().lastPathComponent : parts.joined(separator: "/")
+            notes.append(IPodNote(name: display, url: url, content: content))
         }
-        return notes
+        return notes.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     static func saveNote(title: String, content: String, on volumeURL: URL) throws -> IPodNote {
-        let cleaned = Conversion.component(title)
+        let segments = title
+            .split(separator: "/")
+            .map { Conversion.component(String($0)) }
+            .filter { !$0.isEmpty }
+        let safeSegments = segments.isEmpty ? ["Note"] : segments
         let notesDir = resolveCaseInsensitiveChild(in: volumeURL, named: "Notes") ?? volumeURL.appendingPathComponent("Notes")
-        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
-        let url = notesDir.appendingPathComponent(cleaned + ".txt")
+        var dir = notesDir
+        for folder in safeSegments.dropLast() {
+            dir = dir.appendingPathComponent(folder)
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let leaf = safeSegments.last!
+        let url = dir.appendingPathComponent(leaf + ".txt")
         try Data(content.utf8).write(to: url, options: .atomic)
         syncFile(at: url)
-        return IPodNote(name: cleaned, url: url, content: content)
+        return IPodNote(name: safeSegments.joined(separator: "/"), url: url, content: content)
     }
 
     static func deleteNote(_ note: IPodNote) throws {
         try FileManager.default.removeItem(at: note.url)
     }
 
+    static func formatPocketLyricsPages(
+        title: String,
+        artist: String,
+        album: String,
+        lyrics: String,
+        baseStem: String,
+        maxBytes: Int = 3900
+    ) -> [(stem: String, content: String)] {
+        let cleanLyrics = lyrics
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanLyrics.isEmpty else { return [] }
+
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let qSong = title.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let playLink = "<a href=\"ipod:music?song=\(qSong)\">▶ Play: \(title)</a>"
+        let metaLine = album.isEmpty ? artist : "\(artist) — \(album)"
+        let firstHeader = "<title>\(String(title.prefix(48)))</title>\n\(metaLine)\n\(playLink)\n\n"
+        let contHeader = "<title>\(String(title.prefix(40)))</title>\n"
+
+        let lines = cleanLyrics.components(separatedBy: "\n")
+        var chunks = [String]()
+        var current = ""
+        let bodyBudget = max(600, maxBytes - 260)
+
+        for rawLine in lines {
+            let line = rawLine
+            let candidate = current.isEmpty ? line : (current + "\n" + line)
+            if candidate.utf8.count <= bodyBudget {
+                current = candidate
+            } else {
+                if !current.isEmpty { chunks.append(current) }
+                if line.utf8.count <= bodyBudget {
+                    current = line
+                } else {
+                    var slice = ""
+                    for ch in line {
+                        let next = slice + String(ch)
+                        if next.utf8.count > bodyBudget {
+                            if !slice.isEmpty { chunks.append(slice) }
+                            slice = String(ch)
+                        } else {
+                            slice = next
+                        }
+                    }
+                    current = slice
+                }
+            }
+        }
+        if !current.isEmpty { chunks.append(current) }
+        guard !chunks.isEmpty else { return [] }
+
+        if chunks.count == 1 {
+            return [(baseStem, firstHeader + chunks[0])]
+        }
+
+        var pages = [(stem: String, content: String)]()
+        for (idx, body) in chunks.enumerated() {
+            let stem = idx == 0 ? baseStem : "\(baseStem) (\(idx + 1))"
+            let header = idx == 0 ? firstHeader : "\(contHeader)(\(idx + 1)/\(chunks.count))\n\n"
+            let footer: String
+            if idx + 1 < chunks.count {
+                let nextFile = "\(baseStem) (\(idx + 2)).txt"
+                footer = "\n\n<a href=\"\(nextFile)\">Next Page (\(idx + 2)/\(chunks.count)) →</a>"
+            } else {
+                footer = "\n\n\(playLink)"
+            }
+            pages.append((stem, header + body + footer))
+        }
+        return pages
+    }
+
+    @discardableResult
+    static func exportPocketLyrics(_ items: [(track: IPodTrack, lyrics: String)], on volumeURL: URL) throws -> [IPodNote] {
+        var saved = [IPodNote]()
+        for entry in items {
+            let base = String(Conversion.component("\(entry.track.artist) - \(entry.track.title)").prefix(80))
+            let pages = formatPocketLyricsPages(
+                title: entry.track.title,
+                artist: entry.track.artist,
+                album: entry.track.album,
+                lyrics: entry.lyrics,
+                baseStem: base
+            )
+            for page in pages {
+                saved.append(try saveNote(title: "Lyrics/\(page.stem)", content: page.content, on: volumeURL))
+            }
+        }
+        return saved
+    }
+
+    // MARK: - Listening Stats ("iPod Wrapped")
+
+    static func listeningStats(from tracks: [IPodTrack], limit: Int = 5) -> IPodListeningStats {
+        var playedCount = 0
+        var totalPlays = 0
+        var libSeconds = 0.0
+        var listenedSeconds = 0.0
+        var ratedCount = 0
+        var scCount = 0
+        var abCount = 0
+
+        struct Bucket {
+            var title: String
+            var subtitle: String
+            var plays: Int = 0
+            var count: Int = 0
+            var seconds: Double = 0
+        }
+        var artists = [String: Bucket]()
+        var albums = [String: Bucket]()
+        var genres = [String: Bucket]()
+
+        for t in tracks {
+            let durSec = Double(t.durationMs) / 1000.0
+            let plays = Int(t.playCount)
+            let playedSec = durSec * Double(plays)
+            libSeconds += durSec
+            listenedSeconds += playedSec
+            totalPlays += plays
+            if plays > 0 { playedCount += 1 }
+            if t.stars > 0 { ratedCount += 1 }
+            if t.soundCheck > 0 { scCount += 1 }
+            if t.isAudiobookMode { abCount += 1 }
+
+            let artistName = t.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unknown Artist" : t.artist
+            let aKey = artistName.lowercased()
+            var aBucket = artists[aKey] ?? Bucket(title: artistName, subtitle: "")
+            aBucket.plays += plays
+            aBucket.count += 1
+            aBucket.seconds += playedSec
+            artists[aKey] = aBucket
+
+            let albumName = t.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unknown Album" : t.album
+            let albArtist = t.effectiveAlbumArtist.isEmpty ? artistName : t.effectiveAlbumArtist
+            let bKey = "\(albArtist.lowercased())|\(albumName.lowercased())"
+            var bBucket = albums[bKey] ?? Bucket(title: albumName, subtitle: albArtist)
+            bBucket.plays += plays
+            bBucket.count += 1
+            bBucket.seconds += playedSec
+            albums[bKey] = bBucket
+
+            let genreName = t.genre.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !genreName.isEmpty {
+                let gKey = genreName.lowercased()
+                var gBucket = genres[gKey] ?? Bucket(title: genreName, subtitle: "")
+                gBucket.plays += plays
+                gBucket.count += 1
+                gBucket.seconds += playedSec
+                genres[gKey] = gBucket
+            }
+        }
+
+        func rank(_ dict: [String: Bucket]) -> [IPodRankedStat] {
+            dict.values
+                .sorted {
+                    if $0.plays != $1.plays { return $0.plays > $1.plays }
+                    if $0.seconds != $1.seconds { return $0.seconds > $1.seconds }
+                    if $0.count != $1.count { return $0.count > $1.count }
+                    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                }
+                .prefix(limit)
+                .map {
+                    IPodRankedStat(
+                        title: $0.title,
+                        subtitle: $0.subtitle.isEmpty ? "\($0.count) song\($0.count == 1 ? "" : "s")" : $0.subtitle,
+                        plays: $0.plays,
+                        trackCount: $0.count,
+                        listeningSeconds: $0.seconds
+                    )
+                }
+        }
+
+        let topTracks = tracks
+            .filter { $0.playCount > 0 || $0.stars > 0 }
+            .sorted {
+                if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
+                if $0.rating != $1.rating { return $0.rating > $1.rating }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+            .prefix(limit)
+            .map {
+                IPodRankedStat(
+                    title: $0.title,
+                    subtitle: $0.artist,
+                    plays: Int($0.playCount),
+                    trackCount: 1,
+                    listeningSeconds: Double($0.durationMs) / 1000.0 * Double($0.playCount)
+                )
+            }
+
+        return IPodListeningStats(
+            totalTracks: tracks.count,
+            playedTracksCount: playedCount,
+            totalPlays: totalPlays,
+            totalLibrarySeconds: libSeconds,
+            totalListeningSeconds: listenedSeconds,
+            ratedTracksCount: ratedCount,
+            soundCheckTracksCount: scCount,
+            audiobookTracksCount: abCount,
+            topArtists: rank(artists),
+            topAlbums: rank(albums),
+            topTracks: topTracks,
+            topGenres: rank(genres)
+        )
+    }
+
     // MARK: - Internal iTunesDB Engine
 
     private struct ExistingTrack {
+        var trackID: UInt32
         var sectionIndex: Int
         var mhitOffset: Int
         var ipodPath: String
@@ -1328,7 +1715,7 @@ enum IPod {
             if !title.isEmpty {
                 let a = artist.isEmpty ? "unknown artist" : artist.lowercased()
                 let b = album.isEmpty ? "unknown album" : album.lowercased()
-                tracks["\(a)|\(b)|\(title.lowercased())"] = ExistingTrack(sectionIndex: sectionIndex, mhitOffset: pos, ipodPath: ipodPath)
+                tracks["\(a)|\(b)|\(title.lowercased())"] = ExistingTrack(trackID: trackID, sectionIndex: sectionIndex, mhitOffset: pos, ipodPath: ipodPath)
             }
             pos += mhitTotal
         }
@@ -1793,7 +2180,9 @@ enum IPod {
         d.appendUInt32LE(UInt32(clamping: max(1, info.bitrateKbps)))
         d.appendUInt16LE(0)
         d.appendUInt16LE(srate)
-        d.appendZeros(28)
+        d.appendZeros(12)
+        d.appendUInt32LE(info.soundCheck)
+        d.appendZeros(12)
         d.appendUInt32LE(discNum)
         d.appendUInt32LE(totalDiscs)
         d.appendUInt32LE(0)
@@ -1808,7 +2197,7 @@ enum IPod {
         d.append(2)
         d.appendZeros(3)
         d.appendUInt64LE(dbid)
-        d.append(0)
+        d.append(info.hasLyrics ? 1 : 0)
         d.append(0)
         d.append(2)
         d.appendZeros(9)
@@ -1821,6 +2210,139 @@ enum IPod {
         return d
     }
 
+    private static func patchTracksInSection(
+        _ section: Data,
+        secHeader: Int,
+        ids: Set<UInt32>,
+        patch: IPodTrackMetadataPatch,
+        macNow: UInt32
+    ) -> (data: Data, updatedCount: Int) {
+        let mhltHeader = Int(section.readUInt32LE(at: secHeader + 4))
+        let count = Int(section.readUInt32LE(at: secHeader + 8))
+        var out = Data(section[0 ..< (secHeader + mhltHeader)])
+        var pos = secHeader + mhltHeader
+        var updated = 0
+        let editableTypes: Set<Int> = [1, 3, 4, 5, 12, 22]
+
+        for _ in 0..<count {
+            guard pos + 36 <= section.count, section.readASCII(at: pos) == "mhit" else { break }
+            let hLen = Int(section.readUInt32LE(at: pos + 4))
+            let tLen = Int(section.readUInt32LE(at: pos + 8))
+            let mCount = Int(section.readUInt32LE(at: pos + 12))
+            let tid = section.readUInt32LE(at: pos + 16)
+            guard hLen >= 36, tLen >= hLen, pos + tLen <= section.count else { break }
+
+            if !ids.contains(tid) {
+                out.append(section[pos ..< (pos + tLen)])
+                pos += tLen
+                continue
+            }
+
+            var header = Data(section[pos ..< (pos + hLen)])
+            header.writeUInt32LE(macNow, at: 32)
+            if let comp = patch.compilation { header[30] = comp ? 1 : 0 }
+            if let rating = patch.rating { header[31] = min(100, rating) }
+            if let tn = patch.trackNumber, hLen >= 48 { header.writeUInt32LE(tn, at: 44) }
+            if let tt = patch.totalTracks, hLen >= 52 { header.writeUInt32LE(tt, at: 48) }
+            if let yr = patch.year, hLen >= 56 { header.writeUInt32LE(yr, at: 52) }
+            if let sc = patch.soundCheck, hLen >= 80 { header.writeUInt32LE(sc, at: 76) }
+            if let dn = patch.discNumber, hLen >= 96 { header.writeUInt32LE(dn, at: 92) }
+            if let td = patch.totalDiscs, hLen >= 100 { header.writeUInt32LE(td, at: 96) }
+            if let skipShuf = patch.skipWhenShuffling, hLen >= 168 { header[165] = skipShuf ? 1 : 0 }
+            if let remPos = patch.rememberPosition, hLen >= 168 { header[166] = remPos ? 1 : 0 }
+            if (patch.album != nil || patch.artist != nil || patch.albumArtist != nil), hLen >= 292 {
+                header.writeUInt32LE(0, at: 288)
+            }
+
+            let hasStringEdits = patch.title != nil || patch.artist != nil || patch.album != nil
+                || patch.albumArtist != nil || patch.genre != nil || patch.composer != nil
+
+            if !hasStringEdits {
+                out.append(header)
+                out.append(section[(pos + hLen) ..< (pos + tLen)])
+                updated += 1
+                pos += tLen
+                continue
+            }
+
+            var editableStrings = [Int: String]()
+            var pathMhod = Data()
+            var otherPreservedMhods = Data()
+            var preservedCount: UInt32 = 0
+
+            var mPos = pos + hLen
+            for _ in 0..<mCount {
+                guard mPos + 16 <= pos + tLen, section.readASCII(at: mPos) == "mhod" else { break }
+                let mHeader = Int(section.readUInt32LE(at: mPos + 4))
+                let mTotal = Int(section.readUInt32LE(at: mPos + 8))
+                let mType = Int(section.readUInt16LE(at: mPos + 12))
+                guard mHeader >= 24, mTotal >= mHeader, mPos + mTotal <= pos + tLen else { break }
+
+                if editableTypes.contains(mType), mTotal >= mHeader + 16 {
+                    let sLen = Int(section.readUInt32LE(at: mPos + mHeader + 4))
+                    let enc = section.readUInt32LE(at: mPos + mHeader + 8)
+                    let sStart = mPos + mHeader + 16
+                    if sLen > 0, sStart + sLen <= mPos + mTotal {
+                        editableStrings[mType] = decodeMhodString(section[sStart ..< (sStart + sLen)], encoding: enc)
+                    }
+                } else if mType == 2, pathMhod.isEmpty {
+                    pathMhod.append(section[mPos ..< (mPos + mTotal)])
+                    preservedCount += 1
+                } else {
+                    otherPreservedMhods.append(section[mPos ..< (mPos + mTotal)])
+                    preservedCount += 1
+                }
+                mPos += mTotal
+            }
+            if mPos < pos + tLen {
+                otherPreservedMhods.append(section[mPos ..< (pos + tLen)])
+            }
+
+            func applyEdit(_ type: Int, _ newValue: String?) {
+                guard let newValue else { return }
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    editableStrings.removeValue(forKey: type)
+                } else {
+                    editableStrings[type] = trimmed
+                }
+            }
+            applyEdit(1, patch.title)
+            applyEdit(3, patch.album)
+            applyEdit(4, patch.artist)
+            applyEdit(5, patch.genre)
+            applyEdit(12, patch.composer)
+            applyEdit(22, patch.albumArtist)
+
+            var rebuiltMhods = Data()
+            var newMhodCount: UInt32 = preservedCount
+            func emit(_ type: Int) {
+                if let val = editableStrings[type], !val.isEmpty {
+                    rebuiltMhods.append(makeStringMhod(type: UInt32(type), string: val))
+                    newMhodCount += 1
+                }
+            }
+            emit(1)
+            rebuiltMhods.append(pathMhod)
+            emit(3)
+            emit(4)
+            emit(5)
+            emit(12)
+            emit(22)
+            rebuiltMhods.append(otherPreservedMhods)
+
+            header.writeUInt32LE(newMhodCount, at: 12)
+            header.writeUInt32LE(UInt32(header.count + rebuiltMhods.count), at: 8)
+            out.append(header)
+            out.append(rebuiltMhods)
+            updated += 1
+            pos += tLen
+        }
+
+        out.writeUInt32LE(UInt32(out.count), at: 8)
+        return (out, updated)
+    }
+
     private static func patchExistingMhit(in section: inout Data, at pos: Int, info: MediaInfo, fileSize: UInt32, macNow: UInt32) {
         guard pos + 64 <= section.count, section.readASCII(at: pos) == "mhit" else { return }
         let headerLen = Int(section.readUInt32LE(at: pos + 4))
@@ -1831,6 +2353,12 @@ enum IPod {
         section.writeUInt32LE(durationMs, at: pos + 40)
         section.writeUInt32LE(UInt32(clamping: max(1, info.bitrateKbps)), at: pos + 56)
         section.writeUInt16LE(srate, at: pos + 62)
+        if info.soundCheck > 0, headerLen >= 80, pos + 80 <= section.count {
+            section.writeUInt32LE(info.soundCheck, at: pos + 76)
+        }
+        if info.hasLyrics, headerLen >= 180, pos + 177 <= section.count {
+            section[pos + 176] = 1
+        }
         if headerLen >= 196, pos + 196 <= section.count {
             let sampleCount = UInt64(max(0, round(info.duration * Double(srate))))
             section.writeUInt64LE(sampleCount, at: pos + 188)
