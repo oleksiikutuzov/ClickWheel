@@ -16,7 +16,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testIPodSyncAndDatabase()
         try await tests.testDatabaseEdgeCasesAndUnicode()
         try await tests.testAgentConnectorAndMCP()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP connector")
+        tests.testMusicAppDiffPowerAndIntelligenceParsers()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -636,5 +637,55 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             "method": "nonexistent/method"
         ]))
         XCTAssertNotEqual(unknownReply["error"] as? [String: Any] == nil, true)
+    }
+
+    func testMusicAppDiffPowerAndIntelligenceParsers() {
+        // IOKit USB charging & battery labels
+        let usbCharging = IPodPowerStatus(batteryPercent: nil, isCharging: true, usbCurrentMa: 500)
+        XCTAssertEqual(usbCharging.summaryLabel, "USB Charging · 500 mA")
+        let lowHub = IPodPowerStatus(batteryPercent: nil, isCharging: false, usbCurrentMa: 100)
+        XCTAssertEqual(lowHub.summaryLabel, "USB Low Power · 100 mA")
+        let hidBatt = IPodPowerStatus(batteryPercent: 82, isCharging: true, usbCurrentMa: nil)
+        XCTAssertEqual(hidBatt.summaryLabel, "82% · Charging")
+
+        // Incremental Music.app -> iPod playlist sync planning
+        let existingIPodTrack = IPodTrack(
+            id: 101, title: "Veridis Quo", artist: "Daft Punk", album: "Discovery", albumArtist: "",
+            genre: "Electronic", composer: "", filetypeDesc: "", ipodPath: "", fileURL: nil, fileExists: true,
+            fileSize: 1000, durationMs: 344000, trackNumber: 11, totalTracks: 14, discNumber: 1, totalDiscs: 1,
+            year: 2001, bitrateKbps: 800, sampleRate: 44100, playCount: 3, rating: 80, lastPlayedMac: 0, dateAddedMac: 0
+        )
+        let m1 = MusicAppTrack(id: "1", title: "Veridis Quo", artist: "Daft Punk", album: "Discovery", albumArtist: "", genre: "Electronic", year: 2001, trackNumber: 11, rating: 100, playCount: 1, localFileURL: nil)
+        let m2 = MusicAppTrack(id: "2", title: "Genesis", artist: "Justice", album: "Cross", albumArtist: "", genre: "Electronic", year: 2007, trackNumber: 1, rating: 80, playCount: 0, localFileURL: nil)
+
+        let plan1 = MusicAppBridge.planPlaylistSync(musicTracks: [m1, m2], existingIPodTracks: [existingIPodTrack], existingPlaylist: nil)
+        XCTAssertEqual(plan1.existingTrackIDByOffset, [0: 101])
+        XCTAssertEqual(plan1.missingOffsets, [1])
+        XCTAssertTrue(plan1.needsOrderUpdate)
+
+        let matchingPL = IPodPlaylist(id: 99, name: "Electro", isMaster: false, isSmart: false, trackIDs: [101])
+        let planUpToDate = MusicAppBridge.planPlaylistSync(musicTracks: [m1], existingIPodTracks: [existingIPodTrack], existingPlaylist: matchingPL)
+        XCTAssertTrue(planUpToDate.missingOffsets.isEmpty)
+        XCTAssertFalse(planUpToDate.needsOrderUpdate)
+
+        // On-device FoundationModels output parsers (pipe format + markdown/numbered fallback)
+        let rawRecs = """
+        PICK | Air | Moon Safari | Lush French electronic grooves that stay warm and playful
+        2. Justice - Cross: Punchy French electro-house energy that is never boring
+        """
+        let parsedRecs = IntelligenceBridge.parseRecommendationLines(rawRecs)
+        XCTAssertEqual(parsedRecs.count, 2)
+        XCTAssertEqual(parsedRecs[0].artist, "Air")
+        XCTAssertEqual(parsedRecs[0].title, "Moon Safari")
+        XCTAssertEqual(parsedRecs[1].artist, "Justice")
+        XCTAssertEqual(parsedRecs[1].title, "Cross")
+
+        let rawPlaylist = """
+        PLAYLIST_NAME: Midnight French Touch
+        TRACK_IDS: 101, 108, 112
+        """
+        let curated = IntelligenceBridge.parseCuratedPlaylistOutput(rawPlaylist, fallbackName: "Mix")
+        XCTAssertEqual(curated.name, "Midnight French Touch")
+        XCTAssertEqual(curated.trackIDs, [101, 108, 112])
     }
 }

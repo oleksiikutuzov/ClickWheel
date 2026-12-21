@@ -57,7 +57,14 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
 enum AddMusicPane: String, CaseIterable, Identifiable {
     case search = "Apple Music Search"
+    case aiDJ = "On-Device AI DJ"
     case queue = "Transfer Queue"
+    var id: String { rawValue }
+}
+
+enum PlaylistSidebarSource: String, CaseIterable, Identifiable {
+    case ipod = "iPod"
+    case musicApp = "Music.app"
     var id: String { rawValue }
 }
 
@@ -125,6 +132,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     // iPod State
     @Published var ipodVolume: URL?
     @Published var deviceInfo: IPodDeviceInfo?
+    @Published var powerStatus: IPodPowerStatus?
     @Published var tracks = [IPodTrack]()
     @Published var playlists = [IPodPlaylist]()
     @Published var health: IPodHealthReport?
@@ -133,6 +141,32 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var notes = [IPodNote]()
     @Published var incompatibleTrackIDs = [UInt32]()
     @Published var auditedCompatibility = false
+
+    // Music.app & Pinned Playlists State
+    @Published var playlistSource: PlaylistSidebarSource = .ipod
+    @Published var musicAppPlaylists = [MusicAppPlaylist]()
+    @Published var selectedMusicAppPlaylistID: String?
+    @Published var pinnedPlaylists = [PinnedPlaylist]() {
+        didSet {
+            if let data = try? JSONEncoder().encode(pinnedPlaylists) {
+                UserDefaults.standard.set(data, forKey: "pinnedPlaylistsJSON")
+            }
+        }
+    }
+    @Published var autoSyncPinnedOnConnect: Bool {
+        didSet { UserDefaults.standard.set(autoSyncPinnedOnConnect, forKey: "autoSyncPinnedOnConnect") }
+    }
+
+    // On-Device Apple Intelligence (FoundationModels) State
+    @Published var intelligenceState: OnDeviceIntelligenceState = IntelligenceBridge.availability()
+    @Published var aiPrompt = ""
+    @Published var aiEntity: CatalogEntity = .album
+    @Published var aiAutoDownload = false
+    @Published var aiTargetPlaylist = "AI Picks"
+    @Published var aiPicks = [AIDiscoveryPick]()
+    @Published var aiGenerating = false
+    @Published var showCrateDiggerSheet = false
+    @Published var crateDiggerPrompt = ""
 
     // Library Browser, Artwork Cache & Column Filters
     @Published var libraryViewMode: LibraryViewMode = .songs
@@ -205,6 +239,11 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         pushToIPod = UserDefaults.standard.object(forKey: "pushToIPod") == nil ? true : UserDefaults.standard.bool(forKey: "pushToIPod")
         overwrite = UserDefaults.standard.bool(forKey: "overwrite")
         autoSoundCheck = UserDefaults.standard.object(forKey: "autoSoundCheck") == nil ? true : UserDefaults.standard.bool(forKey: "autoSoundCheck")
+        autoSyncPinnedOnConnect = UserDefaults.standard.object(forKey: "autoSyncPinnedOnConnect") == nil ? true : UserDefaults.standard.bool(forKey: "autoSyncPinnedOnConnect")
+        if let savedPins = UserDefaults.standard.data(forKey: "pinnedPlaylistsJSON"),
+           let decoded = try? JSONDecoder().decode([PinnedPlaylist].self, from: savedPins) {
+            pinnedPlaylists = decoded
+        }
 
         playerBridge.onFinish = { [weak self] in
             Task { @MainActor in self?.playNext(autoAdvance: true) }
@@ -215,14 +254,23 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.gamdlAuthenticated = Gamdl.isAuthenticated()
+                self?.intelligenceState = IntelligenceBridge.availability()
                 self?.refreshIPod()
             }
         })
-        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshIPod() }
-            })
-        }
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let hadIPod = self.ipodVolume != nil
+                self.refreshIPod()
+                if !hadIPod, self.ipodVolume != nil, self.autoSyncPinnedOnConnect, !self.pinnedPlaylists.isEmpty {
+                    self.syncPinnedPlaylistsNow(silentIfUpToDate: true)
+                }
+            }
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshIPod() }
+        })
     }
 
     // MARK: - Computed Library Collections
@@ -372,7 +420,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     func reloadIPodData() {
         guard let vol = ipodVolume else {
-            deviceInfo = nil; tracks = []; playlists = []; health = nil; snapshots = []; notes = []
+            deviceInfo = nil; powerStatus = nil; tracks = []; playlists = []; health = nil; snapshots = []; notes = []
             stats = IPod.listeningStats(from: [])
             selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
             albumArtwork.removeAll(); loadingAlbumKeys.removeAll(); lyricsCache.removeAll()
@@ -389,7 +437,9 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             if selectedPlaylistID == nil || !playlists.contains(where: { $0.id == selectedPlaylistID }) {
                 selectedPlaylistID = playlists.first?.id
             }
-            deviceInfo = IPod.deviceInfo(for: vol)
+            let info = IPod.deviceInfo(for: vol)
+            deviceInfo = info
+            powerStatus = MusicAppBridge.readIPodPowerStatus(serialNumber: info.serialNumber)
             health = try? IPod.scanHealth(on: vol)
             snapshots = IPod.listSnapshots(on: vol)
             notes = IPod.listNotes(on: vol)
@@ -990,10 +1040,10 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         catalogSearching = false
     }
 
-    func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool) {
+    func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool, playlistName: String? = nil) {
         let label = item.kind == .album ? "\(item.title) — \(item.artist) (Album)" : "\(item.title) — \(item.artist)"
         if !jobs.contains(where: { $0.source == item.appleMusicURL && $0.state == "Waiting" }) {
-            jobs.append(Job(source: item.appleMusicURL, customTitle: label))
+            jobs.append(Job(source: item.appleMusicURL, customTitle: label, targetPlaylist: playlistName))
         }
         if startImmediately && !running {
             addPane = .queue
@@ -1001,6 +1051,408 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         } else {
             infoBanner = "Added '\(item.title)' to transfer queue."
         }
+    }
+
+    // MARK: - On-Device Apple Intelligence (AI DJ, Crate Digger & Liner Notes)
+
+    func runAIDiscovery() {
+        let prompt = aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !aiGenerating else { return }
+        intelligenceState = IntelligenceBridge.availability()
+        guard intelligenceState.isReady else {
+            message = intelligenceState.statusText
+            return
+        }
+        let entity = aiEntity
+        let snapshotTracks = tracks
+        let snapshotStats = stats
+        let shouldAutoDownload = aiAutoDownload
+        let plName = aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        aiGenerating = true
+        message = ""
+        aiPicks = []
+
+        Task {
+            defer { aiGenerating = false }
+            do {
+                let picks = try await IntelligenceBridge.suggestNewMusic(
+                    prompt: prompt,
+                    entity: entity,
+                    existingTracks: snapshotTracks,
+                    stats: snapshotStats,
+                    maxResults: 5
+                )
+                aiPicks = picks
+                for pick in picks {
+                    requestRemoteArtwork(for: pick.catalogItem.artworkURL)
+                }
+                if shouldAutoDownload && !picks.isEmpty {
+                    let targetPL = plName.isEmpty ? nil : plName
+                    for pick in picks {
+                        queueCatalogItem(pick.catalogItem, startImmediately: false, playlistName: targetPL)
+                    }
+                    if !running {
+                        addPane = .queue
+                        start()
+                    }
+                } else {
+                    infoBanner = "Suggested \(picks.count) new \(entity == .album ? "album" : "song")\(picks.count == 1 ? "" : "s") tailored to your iPod."
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    func downloadAllAIPicks() {
+        guard !aiPicks.isEmpty else { return }
+        let targetPL = aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plName = targetPL.isEmpty ? nil : targetPL
+        for pick in aiPicks {
+            queueCatalogItem(pick.catalogItem, startImmediately: false, playlistName: plName)
+        }
+        if !running {
+            addPane = .queue
+            start()
+        }
+    }
+
+    func runCrateDiggerPlaylist() {
+        let prompt = crateDiggerPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !aiGenerating, let vol = ipodVolume else { return }
+        intelligenceState = IntelligenceBridge.availability()
+        guard intelligenceState.isReady else {
+            message = intelligenceState.statusText
+            return
+        }
+        let snapshotTracks = tracks
+        aiGenerating = true
+        message = ""
+
+        Task {
+            defer { aiGenerating = false }
+            do {
+                let curated = try await IntelligenceBridge.curatePlaylistFromIPod(prompt: prompt, tracks: snapshotTracks)
+                let newID = try IPod.upsertPlaylist(name: curated.playlistName, trackIDs: curated.trackIDs, on: vol)
+                showCrateDiggerSheet = false
+                crateDiggerPrompt = ""
+                reloadIPodData()
+                playlistSource = .ipod
+                selectedPlaylistID = newID
+                infoBanner = "Created playlist '\(curated.playlistName)' (\(curated.trackIDs.count) songs) on \(vol.lastPathComponent)."
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    func generateAILinerNotes(subject: String, matchingTracks: [IPodTrack]) {
+        guard !running, !aiGenerating, let vol = ipodVolume else { return }
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSubject.isEmpty else { return }
+        intelligenceState = IntelligenceBridge.availability()
+        guard intelligenceState.isReady else {
+            message = intelligenceState.statusText
+            return
+        }
+        aiGenerating = true
+        message = ""
+        infoBanner = "Writing 4G Liner Notes for '\(cleanSubject)'…"
+
+        Task {
+            defer { aiGenerating = false }
+            do {
+                let generated = try await IntelligenceBridge.generateAlbumLinerNote(subject: cleanSubject, matchingTracks: matchingTracks)
+                let saved = try IPod.saveNote(title: generated.noteTitle, content: generated.content, on: vol)
+                notes = IPod.listNotes(on: vol)
+                selectedNoteID = saved.id
+                draftNoteTitle = saved.name
+                draftNoteBody = saved.content
+                section = .notes
+                infoBanner = "Saved Liner Notes '\(saved.name)' to /Notes on \(vol.lastPathComponent)."
+            } catch {
+                infoBanner = ""
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Music.app Library, Playlists, Two-Way Ratings & Pinned Auto-Sync
+
+    func reloadMusicAppPlaylists() {
+        do {
+            musicAppPlaylists = try MusicAppBridge.loadPlaylists()
+            if selectedMusicAppPlaylistID == nil || !musicAppPlaylists.contains(where: { $0.id == selectedMusicAppPlaylistID }) {
+                selectedMusicAppPlaylistID = musicAppPlaylists.first?.id
+            }
+        } catch {
+            message = "Could not load Music.app library: \(error.localizedDescription)"
+        }
+    }
+
+    func isPinned(_ mpl: MusicAppPlaylist) -> Bool {
+        pinnedPlaylists.contains { $0.source == .musicApp && $0.musicAppPersistentID == mpl.id }
+    }
+
+    func togglePin(_ mpl: MusicAppPlaylist) {
+        if let idx = pinnedPlaylists.firstIndex(where: { $0.source == .musicApp && $0.musicAppPersistentID == mpl.id }) {
+            pinnedPlaylists.remove(at: idx)
+            infoBanner = "Unpinned '\(mpl.name)'."
+        } else {
+            pinnedPlaylists.append(PinnedPlaylist(
+                id: "musicapp:\(mpl.id)",
+                name: mpl.name,
+                source: .musicApp,
+                musicAppPersistentID: mpl.id,
+                appleMusicURLString: nil,
+                lastSyncedAt: nil
+            ))
+            infoBanner = "Pinned '\(mpl.name)' for auto-sync on iPod connect."
+        }
+    }
+
+    func pinCurrentURLInputIfPlaylist() {
+        guard let urls = try? Gamdl.parseURLs(urlInput), let first = urls.first(where: Gamdl.isPlaylistURL) else {
+            message = "Paste an Apple Music playlist URL first to pin it."
+            return
+        }
+        let id = "url:\(first.absoluteString)"
+        guard !pinnedPlaylists.contains(where: { $0.id == id }) else {
+            infoBanner = "That Apple Music playlist is already pinned."
+            return
+        }
+        let label = first.pathComponents.dropLast().last.map { $0.replacingOccurrences(of: "-", with: " ").capitalized } ?? "Pinned Playlist"
+        pinnedPlaylists.append(PinnedPlaylist(
+            id: id,
+            name: label,
+            source: .appleMusicURL,
+            musicAppPersistentID: nil,
+            appleMusicURLString: first.absoluteString,
+            lastSyncedAt: nil
+        ))
+        urlInput = ""
+        infoBanner = "Pinned '\(label)' for auto-sync on iPod connect."
+    }
+
+    func removePinned(_ pin: PinnedPlaylist) {
+        pinnedPlaylists.removeAll { $0.id == pin.id }
+    }
+
+    func pullRatingsFromMusicApp() {
+        guard !running, let vol = ipodVolume else { return }
+        do {
+            let count = try MusicAppBridge.pullRatingsFromMusicApp(to: vol)
+            reloadIPodData()
+            infoBanner = count > 0
+                ? "Pulled star ratings from Music.app onto \(count) iPod song\(count == 1 ? "" : "s")."
+                : "iPod star ratings already match Music.app."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func pushRatingsAndPlaysToMusicApp() {
+        guard !running, !tracks.isEmpty else { return }
+        let snapshotTracks = tracks
+        running = true; message = ""
+        infoBanner = "Syncing Click Wheel ratings & play counts to Music.app…"
+        Task {
+            defer { running = false }
+            do {
+                let res = try await Task.detached(priority: .userInitiated) {
+                    try MusicAppBridge.pushIPodRatingsAndPlaysToMusicApp(ipodTracks: snapshotTracks)
+                }.value
+                if res.ratingsUpdated == 0 && res.playsUpdated == 0 {
+                    infoBanner = "Music.app is already up to date with your iPod plays and ratings."
+                } else {
+                    infoBanner = "Updated Music.app: \(res.playsUpdated) play count\(res.playsUpdated == 1 ? "" : "s") and \(res.ratingsUpdated) star rating\(res.ratingsUpdated == 1 ? "" : "s")."
+                }
+            } catch {
+                infoBanner = ""
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    func syncMusicAppPlaylist(_ mpl: MusicAppPlaylist) {
+        guard !running, let vol = ipodVolume else {
+            message = "Connect your iPod first."
+            return
+        }
+        running = true; stopping = false; message = ""
+        Task {
+            do {
+                let summary = try await performMusicAppPlaylistSync(mpl, on: vol)
+                reloadIPodData()
+                infoBanner = summary
+            } catch {
+                infoBanner = stopping ? "Music.app playlist sync cancelled." : ""
+                if !stopping { message = error.localizedDescription }
+            }
+            runner = nil; running = false
+        }
+    }
+
+    func syncPinnedPlaylistsNow(silentIfUpToDate: Bool = false) {
+        guard !running, let vol = ipodVolume, !pinnedPlaylists.isEmpty else { return }
+        running = true; stopping = false; message = ""
+        Task {
+            var syncedCount = 0
+            let allMusicPlaylists = (try? MusicAppBridge.loadPlaylists()) ?? []
+            for idx in pinnedPlaylists.indices {
+                guard !stopping else { break }
+                let pin = pinnedPlaylists[idx]
+                do {
+                    switch pin.source {
+                    case .musicApp:
+                        if let mpl = allMusicPlaylists.first(where: { $0.id == pin.musicAppPersistentID }) {
+                            let existingPL = playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(mpl.name) == .orderedSame }
+                            let plan = MusicAppBridge.planPlaylistSync(musicTracks: mpl.tracks, existingIPodTracks: tracks, existingPlaylist: existingPL)
+                            if plan.missingOffsets.isEmpty && !plan.needsOrderUpdate {
+                                pinnedPlaylists[idx].lastSyncedAt = Date()
+                                continue
+                            }
+                            _ = try await performMusicAppPlaylistSync(mpl, on: vol)
+                            reloadIPodData()
+                            pinnedPlaylists[idx].lastSyncedAt = Date()
+                            syncedCount += 1
+                        }
+                    case .appleMusicURL:
+                        if let urlStr = pin.appleMusicURLString {
+                            _ = try await AgentBridge.downloadAndSync(
+                                inputs: [urlStr],
+                                entity: .album,
+                                preset: preset,
+                                outputRoot: output,
+                                volumeURL: vol,
+                                pushToIPod: true,
+                                playlistName: pin.name,
+                                soundCheck: autoSoundCheck,
+                                overwrite: false
+                            ) { status in
+                                Task { @MainActor in self.infoBanner = "Pinned '\(pin.name)' · \(status)" }
+                            }
+                            reloadIPodData()
+                            pinnedPlaylists[idx].lastSyncedAt = Date()
+                            syncedCount += 1
+                        }
+                    }
+                } catch {
+                    if !stopping { message = error.localizedDescription }
+                }
+            }
+            runner = nil; running = false
+            if syncedCount > 0 {
+                infoBanner = "Synced \(syncedCount) pinned playlist\(syncedCount == 1 ? "" : "s") to \(vol.lastPathComponent)."
+            } else if !silentIfUpToDate && message.isEmpty {
+                infoBanner = "All pinned playlists on \(vol.lastPathComponent) are already up to date."
+            }
+        }
+    }
+
+    private func performMusicAppPlaylistSync(_ mpl: MusicAppPlaylist, on vol: URL) async throws -> String {
+        guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
+            throw NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: "FFmpeg and ffprobe are required."])
+        }
+        let currentLib = try IPod.loadLibrary(from: vol)
+        let existingPL = currentLib.playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(mpl.name) == .orderedSame }
+        let plan = MusicAppBridge.planPlaylistSync(
+            musicTracks: mpl.tracks,
+            existingIPodTracks: currentLib.tracks,
+            existingPlaylist: existingPL
+        )
+
+        var resolvedByOffset = plan.existingTrackIDByOffset
+        let wantSC = autoSoundCheck
+        let chosenPreset = preset
+        let outRoot = output
+
+        if !plan.missingOffsets.isEmpty {
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("gd-musicapp-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let needsCloud = plan.missingOffsets.contains { !mpl.tracks[$0].isLocalDRMFree }
+            let gamdl = needsCloud ? Gamdl.discover() : nil
+            if needsCloud && gamdl == nil {
+                throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Playlist '\(mpl.name)' contains Apple Music cloud tracks; install gamdl ('pipx install gamdl') to download them."])
+            }
+
+            var stagedItems = [(offset: Int, url: URL, info: MediaInfo)]()
+
+            for (step, offset) in plan.missingOffsets.enumerated() {
+                guard !stopping else { throw CancellationError() }
+                let mTrack = mpl.tracks[offset]
+                infoBanner = "Preparing '\(mpl.name)' (\(step + 1)/\(plan.missingOffsets.count)) · \(mTrack.title)"
+
+                let sourceFile: URL
+                if let localURL = mTrack.localFileURL {
+                    sourceFile = localURL
+                } else {
+                    let matches = try await Gamdl.searchCatalog(term: mTrack.catalogSearchTerm, entity: .song, limit: 4)
+                    guard let best = matches.first, let gamdl else { continue }
+                    let dlStage = tempDir.appendingPathComponent("dl-\(offset)")
+                    try FileManager.default.createDirectory(at: dlStage, withIntermediateDirectories: true)
+                    let worker = CommandRunner(); runner = worker
+                    let dlRes = try await worker.run(
+                        gamdl,
+                        Gamdl.arguments(url: best.appleMusicURL, outputDir: dlStage, preset: chosenPreset, overwrite: true, savePlaylist: false),
+                        environment: Gamdl.environment()
+                    )
+                    guard dlRes.status == 0, let firstDownloaded = Gamdl.downloadedFiles(in: dlStage).first else { continue }
+                    sourceFile = firstDownloaded
+                }
+
+                let worker = CommandRunner(); runner = worker
+                let probed = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", sourceFile.path])
+                guard probed.status == 0, var info = try? MediaInfo.parse(probed.stdout) else { continue }
+
+                let readyURL: URL
+                if info.isIPodCompatible && mTrack.isLocalDRMFree {
+                    readyURL = sourceFile
+                    if wantSC && info.soundCheck == 0 {
+                        info.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: readyURL, runner: worker) ?? 0
+                    }
+                } else {
+                    let target = mTrack.isLocalDRMFree
+                        ? tempDir.appendingPathComponent("conv-\(offset).m4a")
+                        : Conversion.destination(root: outRoot, source: sourceFile, info: info)
+                    try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if !FileManager.default.fileExists(atPath: target.path) {
+                        let conv = try await worker.run(ffmpeg, Conversion.arguments(source: sourceFile, output: target, preset: .ipod, info: info, overwrite: true))
+                        guard conv.status == 0 else { continue }
+                    }
+                    let reProbed = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
+                    if reProbed.status == 0, let parsedInfo = try? MediaInfo.parse(reProbed.stdout) {
+                        info = parsedInfo
+                    }
+                    if wantSC && info.soundCheck == 0 {
+                        info.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: target, runner: worker) ?? 0
+                    }
+                    readyURL = target
+                }
+                stagedItems.append((offset, readyURL, info))
+            }
+
+            if !stagedItems.isEmpty {
+                let filesToPush = stagedItems.map { ($0.url, $0.info) }
+                let pushed = try await syncTracksToIPodWithIDs(filesToPush, volume: vol, overwrite: overwrite) { done, total, title in
+                    Task { @MainActor in self.infoBanner = "Pushing '\(mpl.name)' (\(done)/\(total)) · \(title)" }
+                }
+                for (i, item) in stagedItems.enumerated() where pushed.trackIDs.indices.contains(i) {
+                    resolvedByOffset[item.offset] = pushed.trackIDs[i]
+                }
+            }
+        }
+
+        let orderedTrackIDs = (0..<mpl.tracks.count).compactMap { resolvedByOffset[$0] }
+        guard !orderedTrackIDs.isEmpty else {
+            throw NSError(domain: "GrooveDock", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not resolve playable tracks for playlist '\(mpl.name)'."])
+        }
+        let plID = try IPod.upsertPlaylist(name: mpl.name, trackIDs: orderedTrackIDs, on: vol)
+        selectedPlaylistID = plID
+        return "Synced Music.app playlist '\(mpl.name)' (\(orderedTrackIDs.count)/\(mpl.tracks.count) tracks) to \(vol.lastPathComponent)."
     }
 
     // MARK: - Library & Playlist Actions (Extract, Delete, Import M3U)

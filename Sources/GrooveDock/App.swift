@@ -242,9 +242,19 @@ struct ContentView: View {
                                 .foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(info.name).font(.callout.weight(.semibold)).lineLimit(1)
-                                Text("\(formatBytes(info.freeBytes)) free")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                    .contentTransition(.numericText())
+                                HStack(spacing: 5) {
+                                    Text("\(formatBytes(info.freeBytes)) free")
+                                    if let pwr = model.powerStatus {
+                                        Text("·")
+                                        Image(systemName: pwr.symbolName)
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
+                                        Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0)mA" } ?? "USB"))
+                                    }
+                                }
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(model.powerStatus?.detailNote ?? "")
                             }
                             Spacer(minLength: 8)
                             HStack(spacing: 6) {
@@ -357,6 +367,18 @@ struct ContentView: View {
                         }
                     case .playlists:
                         if model.ipodVolume != nil {
+                            Button("AI Crate Digger…", systemImage: "sparkles") {
+                                model.showCrateDiggerSheet = true
+                            }
+                            .disabled(model.running || model.aiGenerating || model.tracks.isEmpty)
+
+                            if !model.pinnedPlaylists.isEmpty {
+                                Button("Sync Pinned (\(model.pinnedPlaylists.count))", systemImage: "pin.fill") {
+                                    model.syncPinnedPlaylistsNow(silentIfUpToDate: false)
+                                }
+                                .disabled(model.running)
+                            }
+
                             Button("Import M3U…", systemImage: "square.and.arrow.down", action: model.importM3UPlaylist)
                                 .disabled(model.running)
                         }
@@ -424,6 +446,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showTagEditor) {
             TagEditorSheet(model: model)
+        }
+        .sheet(isPresented: $model.showCrateDiggerSheet) {
+            CrateDiggerSheet(model: model)
         }
         .onOpenURL { url in
             model.handleDeepLink(url)
@@ -618,11 +643,15 @@ private struct OverviewView: View {
                         }
 
                         Divider()
-                        HStack(spacing: 28) {
+                        HStack(spacing: 26) {
                             StatBadge(title: "Songs", value: "\(model.tracks.count)")
                             StatBadge(title: "Audio", value: formatBytes(info.audioBytes))
                             StatBadge(title: "Playlists", value: "\(max(0, model.playlists.count - 1))")
                             StatBadge(title: "Notes", value: "\(model.notes.count)")
+                            if let pwr = model.powerStatus {
+                                StatBadge(title: "Power", value: pwr.summaryLabel)
+                                    .help(pwr.detailNote)
+                            }
                             if !info.serialNumber.isEmpty { StatBadge(title: "Serial", value: info.serialNumber) }
                             if !info.boardName.isEmpty { StatBadge(title: "Hardware", value: info.boardName) }
                         }
@@ -630,9 +659,9 @@ private struct OverviewView: View {
                     .padding(22)
                     .liquidGlassCard(cornerRadius: 22)
 
-                    // Health, Sound Check & 4G Maintenance Card
+                    // Health, Sound Check, Music.app & 4G Maintenance Card
                     VStack(alignment: .leading, spacing: 14) {
-                        Label("Health, Sound Check & 4G Tools", systemImage: "stethoscope")
+                        Label("Health, Sound Check & Music.app Sync", systemImage: "stethoscope")
                             .font(.headline)
                             .symbolRenderingMode(.hierarchical)
 
@@ -695,12 +724,68 @@ private struct OverviewView: View {
                                 }
                                 .glassButton()
                                 .disabled(model.running || model.tracks.isEmpty)
+
+                                Menu {
+                                    Button("Pull Star Ratings from Music.app → iPod", systemImage: "arrow.down.left.circle", action: model.pullRatingsFromMusicApp)
+                                    Button("Push iPod Plays & Ratings → Music.app", systemImage: "arrow.up.right.circle", action: model.pushRatingsAndPlaysToMusicApp)
+                                    Divider()
+                                    Button("Browse Music.app Playlists…", systemImage: "music.note.list") {
+                                        model.playlistSource = .musicApp
+                                        model.reloadMusicAppPlaylists()
+                                        model.section = .playlists
+                                    }
+                                } label: {
+                                    Label("Music.app Sync", systemImage: "arrow.left.arrow.right")
+                                }
+                                .glassButton()
+                                .disabled(model.running || model.tracks.isEmpty)
                             }
                         }
                         .padding(.top, 4)
                     }
                     .padding(22)
                     .surfaceCard(cornerRadius: 20)
+
+                    // Pinned Playlists Auto-Sync Card
+                    if !model.pinnedPlaylists.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 14) {
+                                Label("Pinned Playlists", systemImage: "pin.fill")
+                                    .font(.headline)
+                                    .symbolRenderingMode(.hierarchical)
+                                Spacer()
+                                Toggle("Auto-sync when iPod connects", isOn: $model.autoSyncPinnedOnConnect)
+                                    .font(.callout)
+                                Button("Sync Pinned Now", systemImage: "arrow.triangle.2.circlepath") {
+                                    model.syncPinnedPlaylistsNow(silentIfUpToDate: false)
+                                }
+                                .glassButton(prominent: true)
+                                .disabled(model.running)
+                            }
+                            ForEach(model.pinnedPlaylists) { pin in
+                                Divider()
+                                HStack(spacing: 12) {
+                                    Image(systemName: pin.source == .musicApp ? "music.note.house" : "apple.logo")
+                                        .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(pin.name).font(.callout.weight(.medium))
+                                        Text(
+                                            (pin.source == .musicApp ? "Music.app Playlist" : "Apple Music Playlist URL")
+                                            + (pin.lastSyncedAt.map { " · Last synced \($0.formatted(date: .abbreviated, time: .shortened))" } ?? " · Not synced yet")
+                                        )
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Unpin") { model.removePinned(pin) }
+                                        .glassButton()
+                                        .disabled(model.running)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .padding(22)
+                        .surfaceCard(cornerRadius: 20)
+                    }
 
                     // iPod Wrapped Listening Stats Card
                     if !model.tracks.isEmpty {
@@ -1132,6 +1217,10 @@ private struct AlbumDetailView: View {
                             Button("Pocket Lyrics", systemImage: "music.mic") {
                                 model.exportPocketLyricsToNotes(for: album.tracks)
                             }.glassButton().disabled(model.running)
+
+                            Button("AI Liner Notes", systemImage: "sparkles") {
+                                model.generateAILinerNotes(subject: "\(album.artist) — \(album.title)", matchingTracks: album.tracks)
+                            }.glassButton().disabled(model.running || model.aiGenerating)
                         }.padding(.top, 8)
                     }
                     Spacer()
@@ -1349,7 +1438,7 @@ private struct TagEditorSheet: View {
     }
 }
 
-// MARK: - 3. Playlists Manager (with M3U Import & Play Queue)
+// MARK: - 3. Playlists Manager (iPod + Music.app Library + Pinned Auto-Sync + AI Crate Digger)
 
 private struct PlaylistsView: View {
     @ObservedObject var model: DockModel
@@ -1358,107 +1447,206 @@ private struct PlaylistsView: View {
         model.playlists.first { $0.id == model.selectedPlaylistID } ?? model.playlists.first
     }
 
+    var selectedMusicAppPlaylist: MusicAppPlaylist? {
+        model.musicAppPlaylists.first { $0.id == model.selectedMusicAppPlaylistID } ?? model.musicAppPlaylists.first
+    }
+
     var body: some View {
         if model.ipodVolume == nil {
             NoIPodView(model: model)
         } else {
             HSplitView {
                 VStack(alignment: .leading, spacing: 0) {
-                    List(model.playlists, selection: $model.selectedPlaylistID) { pl in
-                        HStack {
-                            Image(systemName: pl.isMaster ? "ipod" : (pl.isSmart ? "gearshape" : "music.note.list"))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(pl.isMaster ? Color.accentColor : Color.secondary)
-                            Text(pl.name).lineLimit(1)
-                            Spacer()
-                            Text("\(pl.trackIDs.count)")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
+                    Picker("", selection: $model.playlistSource) {
+                        ForEach(PlaylistSidebarSource.allCases) { src in
+                            Text(src.rawValue).tag(src)
                         }
-                        .padding(.vertical, 2)
-                        .tag(pl.id)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(12)
+                    .onChange(of: model.playlistSource) { _, newSrc in
+                        if newSrc == .musicApp && model.musicAppPlaylists.isEmpty {
+                            model.reloadMusicAppPlaylists()
+                        }
                     }
                     Divider()
-                    HStack(spacing: 10) {
-                        TextField("New playlist…", text: $model.newPlaylistName)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit(makePlaylist)
-                        Button("Add", action: makePlaylist)
-                            .glassButton(prominent: true)
-                            .disabled(model.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.running)
-                    }.padding(12)
-                }.frame(minWidth: 220, idealWidth: 248, maxWidth: 300)
 
-                if let playlist = selectedPlaylist {
-                    let trackMap = Dictionary(uniqueKeysWithValues: model.tracks.map { ($0.id, $0) })
-                    let resolved = playlist.trackIDs.compactMap { trackMap[$0] }
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 16) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(playlist.name).font(.title2.bold())
-                                Text("\(resolved.count) songs" + (playlist.isMaster ? " · Master Library" : (playlist.isSmart ? " · System / Smart Playlist" : "")))
+                    if model.playlistSource == .ipod {
+                        List(model.playlists, selection: $model.selectedPlaylistID) { pl in
+                            HStack {
+                                Image(systemName: pl.isMaster ? "ipod" : (pl.isSmart ? "gearshape" : "music.note.list"))
+                                    .symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(pl.isMaster ? Color.accentColor : Color.secondary)
+                                Text(pl.name).lineLimit(1)
+                                Spacer()
+                                Text("\(pl.trackIDs.count)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .contentTransition(.numericText())
+                            }
+                            .padding(.vertical, 2)
+                            .tag(pl.id)
+                        }
+                        Divider()
+                        HStack(spacing: 10) {
+                            TextField("New playlist…", text: $model.newPlaylistName)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(makePlaylist)
+                            Button("Add", action: makePlaylist)
+                                .glassButton(prominent: true)
+                                .disabled(model.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.running)
+                        }.padding(12)
+                    } else {
+                        List(model.musicAppPlaylists, selection: $model.selectedMusicAppPlaylistID) { mpl in
+                            HStack(spacing: 8) {
+                                Image(systemName: model.isPinned(mpl) ? "pin.fill" : "music.note.house")
+                                    .foregroundStyle(model.isPinned(mpl) ? Color.accentColor : Color.secondary)
+                                Text(mpl.name).lineLimit(1)
+                                Spacer()
+                                Text("\(mpl.tracks.count)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            LiquidGlassBar(spacing: 12) {
-                                if let first = resolved.first(where: \.fileExists) {
-                                    Button("Play", systemImage: "play.fill") {
-                                        model.playTrack(first, queue: resolved)
-                                    }.glassButton(prominent: true)
-                                }
-                                if !resolved.isEmpty {
-                                    Button("Extract Playlist…", systemImage: "square.and.arrow.up") {
-                                        model.extractTracksToMac(resolved)
-                                    }.glassButton().disabled(model.running)
-                                }
-                                if !playlist.isMaster && !playlist.isSmart {
-                                    Button("Delete Playlist", systemImage: "trash", role: .destructive) {
-                                        model.deleteSelectedPlaylist(playlist)
-                                    }.glassButton().disabled(model.running)
-                                }
-                            }
+                            .padding(.vertical, 2)
+                            .tag(mpl.id)
                         }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 18)
                         Divider()
+                        HStack(spacing: 10) {
+                            Toggle("Auto-sync pins", isOn: $model.autoSyncPinnedOnConnect)
+                                .font(.caption)
+                            Spacer()
+                            Button("Reload", systemImage: "arrow.clockwise", action: model.reloadMusicAppPlaylists)
+                                .glassButton()
+                        }.padding(12)
+                    }
+                }.frame(minWidth: 230, idealWidth: 258, maxWidth: 315)
 
-                        if resolved.isEmpty {
-                            ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Right-click songs in Music Library to add them, or click 'Import M3U…' in the toolbar."))
-                        } else {
-                            List {
-                                ForEach(Array(playlist.trackIDs.enumerated()), id: \.offset) { index, tid in
-                                    if let track = trackMap[tid] {
-                                        HStack(spacing: 14) {
-                                            Text("\(index + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
-                                            Button { model.togglePlay(track, queue: resolved) } label: {
-                                                Image(systemName: model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill")
-                                                    .symbolRenderingMode(.hierarchical)
-                                                    .foregroundStyle(model.playingTrackID == track.id ? Color.accentColor : Color.secondary)
-                                            }.buttonStyle(.borderless)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(track.title).fontWeight(.medium)
-                                                Text("\(track.artist) · \(track.album)").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            StarRatingInline(stars: track.stars) { newStars in
-                                                model.setTrackStars(track, stars: newStars)
-                                            }
-                                            Text(track.durationFormatted).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                                            if !playlist.isMaster && !playlist.isSmart {
-                                                Button { model.removeTrackAtOffset(index, from: playlist) } label: {
-                                                    Image(systemName: "minus.circle")
-                                                        .foregroundStyle(.secondary)
-                                                        .frame(width: 24, height: 24)
-                                                }.buttonStyle(.borderless).help("Remove from playlist")
-                                            }
-                                        }.padding(.vertical, 5)
+                if model.playlistSource == .ipod {
+                    if let playlist = selectedPlaylist {
+                        let trackMap = Dictionary(uniqueKeysWithValues: model.tracks.map { ($0.id, $0) })
+                        let resolved = playlist.trackIDs.compactMap { trackMap[$0] }
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 16) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(playlist.name).font(.title2.bold())
+                                    Text("\(resolved.count) songs" + (playlist.isMaster ? " · Master Library" : (playlist.isSmart ? " · System / Smart Playlist" : "")))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                LiquidGlassBar(spacing: 12) {
+                                    if let first = resolved.first(where: \.fileExists) {
+                                        Button("Play", systemImage: "play.fill") {
+                                            model.playTrack(first, queue: resolved)
+                                        }.glassButton(prominent: true)
+                                    }
+                                    if !resolved.isEmpty {
+                                        Button("Extract Playlist…", systemImage: "square.and.arrow.up") {
+                                            model.extractTracksToMac(resolved)
+                                        }.glassButton().disabled(model.running)
+                                    }
+                                    if !playlist.isMaster && !playlist.isSmart {
+                                        Button("Delete Playlist", systemImage: "trash", role: .destructive) {
+                                            model.deleteSelectedPlaylist(playlist)
+                                        }.glassButton().disabled(model.running)
                                     }
                                 }
                             }
-                        }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 18)
+                            Divider()
+
+                            if resolved.isEmpty {
+                                ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Right-click songs in Music Library, switch to 'Music.app' to sync a Mac playlist, or click 'AI Crate Digger…' in the toolbar."))
+                            } else {
+                                List {
+                                    ForEach(Array(playlist.trackIDs.enumerated()), id: \.offset) { index, tid in
+                                        if let track = trackMap[tid] {
+                                            HStack(spacing: 14) {
+                                                Text("\(index + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+                                                Button { model.togglePlay(track, queue: resolved) } label: {
+                                                    Image(systemName: model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill")
+                                                        .symbolRenderingMode(.hierarchical)
+                                                        .foregroundStyle(model.playingTrackID == track.id ? Color.accentColor : Color.secondary)
+                                                }.buttonStyle(.borderless)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(track.title).fontWeight(.medium)
+                                                    Text("\(track.artist) · \(track.album)").font(.caption).foregroundStyle(.secondary)
+                                                }
+                                                Spacer()
+                                                StarRatingInline(stars: track.stars) { newStars in
+                                                    model.setTrackStars(track, stars: newStars)
+                                                }
+                                                Text(track.durationFormatted).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                                if !playlist.isMaster && !playlist.isSmart {
+                                                    Button { model.removeTrackAtOffset(index, from: playlist) } label: {
+                                                        Image(systemName: "minus.circle")
+                                                            .foregroundStyle(.secondary)
+                                                            .frame(width: 24, height: 24)
+                                                    }.buttonStyle(.borderless).help("Remove from playlist")
+                                                }
+                                            }.padding(.vertical, 5)
+                                        }
+                                    }
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ContentUnavailableView("No Playlists", systemImage: "text.badge.plus")
+                    }
                 } else {
-                    ContentUnavailableView("No Playlists", systemImage: "text.badge.plus")
+                    if let mpl = selectedMusicAppPlaylist {
+                        let pinned = model.isPinned(mpl)
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 16) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(mpl.name).font(.title2.bold())
+                                    Text("\(mpl.tracks.count) songs · \(mpl.localCount) local DRM-free · \(mpl.cloudCount) Apple Music cloud")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                LiquidGlassBar(spacing: 12) {
+                                    Button(pinned ? "Pinned" : "Pin Auto-Sync", systemImage: pinned ? "pin.slash" : "pin.fill") {
+                                        model.togglePin(mpl)
+                                    }
+                                    .glassButton()
+
+                                    Button("Sync to iPod", systemImage: "ipod") {
+                                        model.syncMusicAppPlaylist(mpl)
+                                    }
+                                    .glassButton(prominent: true)
+                                    .disabled(model.running)
+                                }
+                            }
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 18)
+                            Divider()
+
+                            List {
+                                ForEach(Array(mpl.tracks.enumerated()), id: \.offset) { idx, mTrack in
+                                    HStack(spacing: 14) {
+                                        Text("\(idx + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+                                        Image(systemName: mTrack.isLocalDRMFree ? "internaldrive" : "icloud.and.arrow.down")
+                                            .font(.caption)
+                                            .foregroundStyle(mTrack.isLocalDRMFree ? Color.green : Color.accentColor)
+                                            .help(mTrack.isLocalDRMFree ? "Local DRM-free file" : "Apple Music cloud track (fetched via gamdl)")
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(mTrack.title).fontWeight(.medium)
+                                            Text("\(mTrack.artist) · \(mTrack.album)").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if mTrack.stars > 0 {
+                                            StarRatingInline(stars: mTrack.stars, interactive: false)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ContentUnavailableView(
+                            "No Music.app Playlists Found",
+                            systemImage: "music.note.house",
+                            description: Text("Create playlists in macOS Music.app and click Reload to browse or pin them for your iPod.")
+                        )
+                    }
                 }
             }
         }
@@ -1472,7 +1660,62 @@ private struct PlaylistsView: View {
     }
 }
 
-// MARK: - 4. Add & Download (Apple Music Catalog Search + Transfer Queue)
+private struct CrateDiggerSheet: View {
+    @ObservedObject var model: DockModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("On-Device AI Crate Digger")
+                        .font(.title3.bold())
+                    Text("Builds a Click Wheel playlist privately on your Mac from the \(model.tracks.count) songs already on your iPod.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            if !model.intelligenceState.isReady {
+                Text(model.intelligenceState.statusText)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+            }
+
+            TextField("Describe a playlist vibe (e.g. 'Upbeat 2000s songs under 4 minutes')…", text: $model.crateDiggerPrompt)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(model.runCrateDiggerPlaylist)
+
+            HStack(spacing: 8) {
+                ForEach(["Late-night chill", "High-energy drive", "Unplayed hidden gems"], id: \.self) { chip in
+                    Button(chip) { model.crateDiggerPrompt = chip }
+                        .glassButton()
+                }
+            }
+
+            HStack(spacing: 12) {
+                if model.aiGenerating {
+                    ProgressView().controlSize(.small)
+                    Text("Curating tracks on-device…").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel") { model.showCrateDiggerSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                    .glassButton()
+                Button("Create iPod Playlist", systemImage: "sparkles", action: model.runCrateDiggerPlaylist)
+                    .keyboardShortcut(.defaultAction)
+                    .glassButton(prominent: true)
+                    .disabled(model.crateDiggerPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.aiGenerating || !model.intelligenceState.isReady)
+            }
+        }
+        .padding(24)
+        .frame(width: 520)
+    }
+}
+
+// MARK: - 4. Add & Download (Apple Music Search + On-Device AI DJ + Transfer Queue)
 
 private struct ImportQueueView: View {
     @ObservedObject var model: DockModel
@@ -1482,10 +1725,11 @@ private struct ImportQueueView: View {
             HStack(spacing: 14) {
                 Picker("Mode", selection: $model.addPane) {
                     Text("Apple Music Search").tag(AddMusicPane.search)
+                    Text("On-Device AI DJ").tag(AddMusicPane.aiDJ)
                     Text(model.jobs.isEmpty ? "Transfer Queue" : "Transfer Queue (\(model.jobs.count))").tag(AddMusicPane.queue)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 400)
+                .frame(maxWidth: 540)
 
                 Spacer()
                 if model.running {
@@ -1497,11 +1741,177 @@ private struct ImportQueueView: View {
             switch model.addPane {
             case .search:
                 CatalogSearchView(model: model)
+            case .aiDJ:
+                AIDiscoveryView(model: model)
             case .queue:
                 TransferQueuePane(model: model)
             }
         }
         .padding(24)
+    }
+}
+
+private struct AIDiscoveryView: View {
+    @ObservedObject var model: DockModel
+
+    private let starterPrompts = [
+        "Something new, fun and groovy — not too boring",
+        "Hidden-gem 2000s electronic albums",
+        "Warm late-night instrumental records",
+        "Upbeat indie & dance albums based on my Top Played"
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "sparkles").foregroundStyle(.tint)
+                    TextField("Ask for a mood or vibe (e.g. 'I want something new — fun, groovy, and not too boring')…", text: $model.aiPrompt)
+                        .textFieldStyle(.plain)
+                        .onSubmit(model.runAIDiscovery)
+
+                    Picker("", selection: $model.aiEntity) {
+                        ForEach(CatalogEntity.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 154)
+
+                    Button("Suggest", systemImage: "sparkles", action: model.runAIDiscovery)
+                        .glassButton(prominent: true)
+                        .disabled(model.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.aiGenerating)
+                }
+
+                Divider()
+
+                HStack(spacing: 16) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(model.intelligenceState.isReady ? Color.green : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(model.intelligenceState.statusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Toggle("Auto-download & copy to iPod", isOn: $model.aiAutoDownload)
+                        .font(.callout)
+                    TextField("Playlist", text: $model.aiTargetPlaylist)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 130)
+                        .help("Optional iPod playlist name for downloaded AI picks")
+                }
+            }
+            .padding(16)
+            .liquidGlassCard(cornerRadius: 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(starterPrompts, id: \.self) { prompt in
+                        Button(prompt) {
+                            model.aiPrompt = prompt
+                            model.runAIDiscovery()
+                        }
+                        .glassButton()
+                        .disabled(model.aiGenerating)
+                    }
+                }
+            }
+
+            if model.aiGenerating {
+                Spacer()
+                VStack(spacing: 12) {
+                    ProgressView("Thinking on-device & verifying on Apple Music…")
+                    Text("Uses macOS FoundationModels locally + your iPod listening stats—nothing sent to third-party AI APIs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                Spacer()
+            } else if model.aiPicks.isEmpty {
+                ContentUnavailableView(
+                    "On-Device AI Music Curator",
+                    systemImage: "sparkles",
+                    description: Text("Describe what you're in the mood for above. GrooveDock reads your Click Wheel listening stats locally, verifies real releases on Apple Music, and can download & copy them straight onto your iPod.")
+                )
+            } else {
+                HStack {
+                    Text("\(model.aiPicks.count) verified picks not yet on your iPod")
+                        .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(model.pushToIPod && model.ipodVolume != nil ? "Download & Copy All to iPod" : "Download All",
+                           systemImage: "arrow.down.circle.fill",
+                           action: model.downloadAllAIPicks)
+                        .glassButton(prominent: true)
+                        .disabled(model.running)
+                }
+
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(model.aiPicks) { pick in
+                            let item = pick.catalogItem
+                            HStack(spacing: 16) {
+                                ArtworkThumbnail(
+                                    image: item.artworkURL.flatMap { model.remoteArtwork[$0] },
+                                    seedTitle: "\(item.artist)-\(item.title)",
+                                    size: 62,
+                                    cornerRadius: 12
+                                )
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 8) {
+                                        Text(item.title).font(.headline).lineLimit(1)
+                                        Text(item.kind == .album ? "ALBUM" : "SONG")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 7).padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.tint)
+                                    }
+                                    Text("\(item.artist)" + (item.year.isEmpty ? "" : " · \(item.year)") + (item.genre.isEmpty ? "" : " · \(item.genre)"))
+                                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(pick.reason)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary.opacity(0.85))
+                                        .lineLimit(2)
+                                }
+
+                                Spacer(minLength: 14)
+
+                                LiquidGlassBar(spacing: 10) {
+                                    if item.previewURL != nil {
+                                        Button {
+                                            model.toggleCatalogPreview(item)
+                                        } label: {
+                                            Label(
+                                                model.playingCatalogID == item.id && !model.isPaused ? "Pause" : "Preview",
+                                                systemImage: model.playingCatalogID == item.id && !model.isPaused ? "pause.fill" : "play.fill"
+                                            )
+                                        }
+                                        .glassButton()
+                                    }
+                                    Button("+ Queue") {
+                                        let pl = model.aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        model.queueCatalogItem(item, startImmediately: false, playlistName: pl.isEmpty ? nil : pl)
+                                    }
+                                    .glassButton()
+
+                                    Button(model.pushToIPod && model.ipodVolume != nil ? "Send to iPod" : "Download", systemImage: "arrow.down.circle.fill") {
+                                        let pl = model.aiTargetPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        model.queueCatalogItem(item, startImmediately: true, playlistName: pl.isEmpty ? nil : pl)
+                                    }
+                                    .glassButton(prominent: true)
+                                    .disabled(model.running)
+                                }
+                            }
+                            .padding(16)
+                            .surfaceCard(cornerRadius: 16)
+                            .onAppear { model.requestRemoteArtwork(for: item.artworkURL) }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
     }
 }
 
@@ -1629,6 +2039,10 @@ private struct TransferQueuePane: View {
                 TextField("Paste Apple Music song, album, playlist, or artist URL (playlists auto-sync to iPod)…", text: $model.urlInput)
                     .textFieldStyle(.plain)
                     .onSubmit(model.addURL)
+                if model.urlInput.lowercased().contains("/playlist/") {
+                    Button("Pin Auto-Sync", systemImage: "pin.fill", action: model.pinCurrentURLInputIfPlaylist)
+                        .glassButton()
+                }
                 Button("Add URL", systemImage: "plus", action: model.addURL)
                     .glassButton(prominent: true)
                     .disabled(model.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
