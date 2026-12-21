@@ -1045,6 +1045,47 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             let copiedFreshAgain = try MusicAppBridge.ensurePermanentMacAudioFile(for: freshTrack, archiveRoot: archiveRoot)
             XCTAssertEqual(copiedFreshAgain?.lastPathComponent, "01-03 Fresh Song.m4a")
             XCTAssertEqual((try fm.contentsOfDirectory(atPath: archiveRoot.appendingPathComponent("New Artist/New Album").path)).count, 1)
+
+            // planPlaylistSync: partial, order-only, and already-synced states
+            let mTrack1 = MusicAppTrack(
+                id: "M1", title: "Glue", artist: "Bicep", album: "Isles", albumArtist: "Bicep",
+                genre: "", year: 2021, trackNumber: 2, rating: 0, playCount: 0, localFileURL: glueFile
+            )
+            let mTrack2 = MusicAppTrack(
+                id: "M2", title: "Fresh Song", artist: "New Artist", album: "New Album", albumArtist: "New Artist",
+                genre: "", year: 2025, trackNumber: 3, rating: 0, playCount: 0, localFileURL: copiedFresh
+            )
+            let mTrack3 = MusicAppTrack(
+                id: "M3", title: "Cloud Only", artist: "Other", album: "Other Album", albumArtist: "",
+                genre: "", year: 2024, trackNumber: 1, rating: 0, playCount: 0, localFileURL: nil
+            )
+
+            let partialPlan = MusicAppBridge.planPlaylistSync(
+                musicTracks: [mTrack1, mTrack2, mTrack3],
+                existingIPodTracks: [glueTrack],
+                existingPlaylist: nil
+            )
+            XCTAssertEqual(partialPlan.existingTrackIDByOffset[0], 201)
+            XCTAssertEqual(partialPlan.missingOffsets, [1, 2])
+            XCTAssertTrue(partialPlan.needsOrderUpdate)
+
+            let wrongOrderPL = IPodPlaylist(id: 901, name: "Sync Test", isMaster: false, isSmart: false, trackIDs: [205, 201])
+            let orderOnlyPlan = MusicAppBridge.planPlaylistSync(
+                musicTracks: [mTrack1, mTrack2],
+                existingIPodTracks: [glueTrack, freshTrack],
+                existingPlaylist: wrongOrderPL
+            )
+            XCTAssertTrue(orderOnlyPlan.missingOffsets.isEmpty)
+            XCTAssertTrue(orderOnlyPlan.needsOrderUpdate)
+
+            let syncedPL = IPodPlaylist(id: 901, name: "Sync Test", isMaster: false, isSmart: false, trackIDs: [201, 205])
+            let syncedPlan = MusicAppBridge.planPlaylistSync(
+                musicTracks: [mTrack1, mTrack2],
+                existingIPodTracks: [glueTrack, freshTrack],
+                existingPlaylist: syncedPL
+            )
+            XCTAssertTrue(syncedPlan.missingOffsets.isEmpty)
+            XCTAssertTrue(!syncedPlan.needsOrderUpdate)
         } catch {
             fatalError("Archive index test failed: \(error)")
         }
