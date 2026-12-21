@@ -12,7 +12,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testCancellationAndSeparateStreams()
         tests.testSafePaths()
         try await tests.testGamdlWrapper()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper")
+        try await tests.testIPodSyncAndDatabase()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, stock iPod iTunesDB sync")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -112,5 +113,38 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let run = try await CommandRunner().run(mockGamdl, Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod), environment: Gamdl.environment())
         XCTAssertEqual(run.status, 0)
         XCTAssertEqual(Gamdl.downloadedFiles(in: dir).map(\.lastPathComponent), ["01 Downloaded.m4a"])
+    }
+    func testIPodSyncAndDatabase() async throws {
+        let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
+        let ffprobe = try XCTUnwrap(Conversion.discover("ffprobe"))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fakeIPod = root.appendingPathComponent("Classic4G")
+        try FileManager.default.createDirectory(at: fakeIPod, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let track1 = root.appendingPathComponent("one.m4a")
+        let track2 = root.appendingPathComponent("two.m4a")
+        _ = try await CommandRunner().run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "alac", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16p", "-metadata", "artist=Daft Punk", "-metadata", "album=Discovery", "-metadata", "title=One More Time", "-metadata", "track=1/14", "-metadata", "disc=1/1", "-metadata", "date=2001", track1.path])
+        _ = try await CommandRunner().run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=660:duration=3", "-c:a", "alac", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16p", "-metadata", "artist=Daft Punk", "-metadata", "album=Discovery", "-metadata", "title=Aerodynamic", "-metadata", "track=2/14", track2.path])
+
+        let info1 = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", track1.path]).stdout)
+        let info2 = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", track2.path]).stdout)
+
+        XCTAssertFalse(IPod.isIPodVolume(fakeIPod))
+        let firstSync = try IPod.push(files: [(track1, info1)], to: fakeIPod, initializeIfNeeded: true)
+        XCTAssertTrue(IPod.isIPodVolume(fakeIPod))
+        XCTAssertEqual(firstSync, IPodSyncResult(added: 1, skipped: 0, totalTracks: 1))
+
+        let secondSync = try IPod.push(files: [(track1, info1), (track2, info2)], to: fakeIPod)
+        XCTAssertEqual(secondSync, IPodSyncResult(added: 1, skipped: 1, totalTracks: 2))
+
+        let dbURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB")
+        let bakURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB.groovedock.bak")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bakURL.path))
+        let dbBytes = try Data(contentsOf: dbURL)
+        XCTAssertEqual(String(bytes: dbBytes[0..<4], encoding: .ascii), "mhbd")
+        let musicFiles = Gamdl.downloadedFiles(in: fakeIPod.appendingPathComponent("iPod_Control/Music"))
+        XCTAssertEqual(musicFiles.count, 2)
     }
 }

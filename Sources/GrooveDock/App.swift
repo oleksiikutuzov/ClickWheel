@@ -10,27 +10,105 @@ struct Job: Identifiable {
     var status = ""
     var detail = ""
     var output: URL?
+    var convertedFiles = [URL]()
     var label: String { source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source) }
 }
 @MainActor final class QueueModel: ObservableObject {
     @Published var jobs = [Job]()
     @Published var running = false
     @Published var message = ""
+    @Published var infoBanner = ""
     @Published var urlInput = ""
     @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
+    @Published var ipodVolume: URL?
+    @Published var pushToIPod: Bool { didSet { UserDefaults.standard.set(pushToIPod, forKey: "pushToIPod") } }
     @Published var preset: Preset { didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset") } }
     @Published var output: URL { didSet { UserDefaults.standard.set(output.path, forKey: "output") } }
     @Published var notifications: Bool { didSet { UserDefaults.standard.set(notifications, forKey: "notifications") } }
     private var runner: CommandRunner?
     private var stopping = false
-    private var activeObserver: NSObjectProtocol?
+    private var observers = [NSObjectProtocol]()
     init() {
         preset = Preset(rawValue: UserDefaults.standard.string(forKey: "preset") ?? "") ?? .ipod
         output = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
         notifications = UserDefaults.standard.bool(forKey: "notifications")
-        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.gamdlAuthenticated = Gamdl.isAuthenticated() }
+        pushToIPod = UserDefaults.standard.bool(forKey: "pushToIPod")
+        refreshIPod()
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.gamdlAuthenticated = Gamdl.isAuthenticated(); self?.refreshIPod() }
+        })
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshIPod() }
+            })
         }
+    }
+    func refreshIPod() {
+        if let current = ipodVolume, FileManager.default.fileExists(atPath: current.path), IPod.isIPodVolume(current) { return }
+        ipodVolume = IPod.connectedVolumes().first
+    }
+    func chooseIPod() {
+        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/Volumes")
+        panel.message = "Select your mounted iPod volume"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if IPod.isIPodVolume(url) {
+            ipodVolume = url; message = ""; return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Initialize \(url.lastPathComponent) as a stock iPod?"
+        alert.informativeText = "No iPod_Control folder was found on '\(url.lastPathComponent)'. GrooveDock can create iPod_Control/Music and a stock 4th-gen compatible iTunesDB."
+        alert.addButton(withTitle: "Initialize iPod")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            do {
+                _ = try IPod.push(files: [], to: url, initializeIfNeeded: true)
+                ipodVolume = url; message = ""
+            } catch { message = error.localizedDescription }
+        }
+    }
+    func ejectIPod() {
+        guard let vol = ipodVolume else { return }
+        do {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: vol)
+            ipodVolume = nil
+            infoBanner = "Safely ejected \(vol.lastPathComponent)."
+        } catch { message = error.localizedDescription }
+    }
+    func pushCompletedToIPod() {
+        guard !running else { return }
+        guard let vol = ipodVolume else { message = "Connect or select your iPod first."; return }
+        guard let probe = Conversion.discover("ffprobe") else { message = "ffprobe is required to inspect tracks."; return }
+        let files = jobs.filter { $0.state == "Completed" }.flatMap(\.convertedFiles).filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !files.isEmpty else { message = "No completed tracks available to push."; return }
+        running = true; stopping = false; message = ""; infoBanner = "Inspecting \(files.count) track\(files.count == 1 ? "" : "s") for \(vol.lastPathComponent)…"
+        Task {
+            do {
+                var prepared = [(url: URL, info: MediaInfo)]()
+                for file in files {
+                    let res = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
+                    guard res.status == 0 else { throw failure(res.stderr) }
+                    prepared.append((file, try MediaInfo.parse(res.stdout)))
+                }
+                let result = try await syncTracksToIPod(prepared, volume: vol) { done, total, title in
+                    Task { @MainActor in self.infoBanner = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)" }
+                }
+                infoBanner = "iPod \(vol.lastPathComponent): \(result.added) added, \(result.skipped) already present (\(result.totalTracks) total)."
+            } catch {
+                infoBanner = ""
+                message = error.localizedDescription
+            }
+            running = false
+        }
+    }
+    private nonisolated func syncTracksToIPod(
+        _ items: [(url: URL, info: MediaInfo)],
+        volume: URL,
+        progress: @escaping @Sendable (Int, Int, String) -> Void
+    ) async throws -> IPodSyncResult {
+        try await Task.detached(priority: .userInitiated) {
+            try IPod.push(files: items, to: volume, progress: progress)
+        }.value
     }
     func addFiles() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
@@ -75,7 +153,9 @@ struct Job: Identifiable {
         let needsGamdl = jobs.contains { $0.state == "Waiting" && !$0.source.isFileURL }
         let gamdl = needsGamdl ? Gamdl.discover() : nil
         if needsGamdl && gamdl == nil { message = "Gamdl is required for Apple Music URLs. Install it with 'pipx install gamdl', then try again."; return }
-        running = true; stopping = false; message = ""
+        let targetIPod = pushToIPod ? ipodVolume : nil
+        if pushToIPod && targetIPod == nil { message = "Connect your iPod or turn off 'Push to iPod' before starting."; return }
+        running = true; stopping = false; message = ""; infoBanner = ""
         let chosenPreset = preset, root = output
         Task {
             while !stopping, let index = jobs.firstIndex(where: { $0.state == "Waiting" }) {
@@ -112,6 +192,7 @@ struct Job: Identifiable {
                         guard !sources.isEmpty else { throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."]) }
                     }
                     var outputs = [URL]()
+                    var convertedInfos = [(url: URL, info: MediaInfo)]()
                     for (offset, file) in sources.enumerated() {
                         jobs[index].state = "Inspecting"
                         jobs[index].status = sources.count > 1 ? "Inspecting \(offset + 1) of \(sources.count) · \(file.lastPathComponent)" : "Inspecting \(file.lastPathComponent)"
@@ -140,11 +221,27 @@ struct Job: Identifiable {
                         guard !stopping else { throw CancellationError() }
                         guard result.status == 0 else { throw failure(result.stderr) }
                         try FileManager.default.moveItem(at: staging, to: target)
-                        temporary = nil; outputs.append(target); jobs[index].progress = (base + 1) / total
+                        temporary = nil; outputs.append(target)
+                        let finalProbe = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
+                        let finalInfo = (finalProbe.status == 0 ? try? MediaInfo.parse(finalProbe.stdout) : nil) ?? info
+                        convertedInfos.append((target, finalInfo))
+                        jobs[index].progress = (base + 1) / total
                     }
+                    jobs[index].convertedFiles = outputs
                     jobs[index].output = outputs.count == 1 ? outputs[0] : outputs.first?.deletingLastPathComponent()
+                    if let vol = targetIPod {
+                        jobs[index].state = "Syncing iPod"
+                        let syncRes = try await syncTracksToIPod(convertedInfos, volume: vol) { done, total, title in
+                            Task { @MainActor in
+                                self.jobs[index].progress = total > 0 ? Double(done) / Double(total) : nil
+                                self.jobs[index].status = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)"
+                            }
+                        }
+                        jobs[index].status = "On \(vol.lastPathComponent) · \(syncRes.added) added" + (syncRes.skipped > 0 ? ", \(syncRes.skipped) skipped" : "")
+                    } else {
+                        jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready" : ""
+                    }
                     jobs[index].progress = 1
-                    jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready" : ""
                     jobs[index].state = "Completed"
                 } catch {
                     jobs[index].progress = nil
@@ -202,9 +299,24 @@ struct ContentView: View {
                     Picker("Format", selection: $model.preset) { ForEach(Preset.allCases) { Text($0.rawValue).tag($0) } }.disabled(model.running)
                     if model.preset == .ipod { Text("ALAC · 16-bit · 44.1 kHz · Stereo").font(.caption).foregroundStyle(.secondary) }
                     HStack { Text("Output"); Text(model.output.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary); Spacer(); Button("Choose…", action: model.chooseOutput).disabled(model.running) }
+                    HStack {
+                        if let vol = model.ipodVolume {
+                            Toggle("Push to iPod (\(vol.lastPathComponent))", isOn: $model.pushToIPod).disabled(model.running)
+                            Spacer()
+                            if model.jobs.contains(where: { $0.state == "Completed" && !$0.convertedFiles.isEmpty }) {
+                                Button("Push Completed", action: model.pushCompletedToIPod).disabled(model.running)
+                            }
+                            Button("Change…", action: model.chooseIPod).disabled(model.running)
+                            Button { model.ejectIPod() } label: { Image(systemName: "eject.fill") }.help("Safely eject iPod").disabled(model.running)
+                        } else {
+                            Text("iPod"); Text("Not connected").foregroundStyle(.secondary); Spacer()
+                            Button("Select iPod…", action: model.chooseIPod).disabled(model.running)
+                        }
+                    }
                     Toggle("Notify when the queue finishes", isOn: Binding(get: { model.notifications }, set: { value in if value { model.enableNotifications() } else { model.notifications = false } }))
                 }.padding(6)
             }
+            if !model.infoBanner.isEmpty { Text(model.infoBanner).font(.callout).foregroundStyle(.secondary) }
             if !model.message.isEmpty { Text(model.message).foregroundStyle(.red).textSelection(.enabled) }
             List {
                 if model.jobs.isEmpty {
@@ -219,7 +331,7 @@ struct ContentView: View {
                             if let file = job.output { Button("Reveal", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
                             if !model.running { Button { model.jobs.removeAll { $0.id == job.id } } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Remove from queue") }
                         }
-                        if ["Downloading", "Inspecting", "Converting"].contains(job.state) {
+                        if ["Downloading", "Inspecting", "Converting", "Syncing iPod"].contains(job.state) {
                             if let value = job.progress { ProgressView(value: value) }
                             else { ProgressView().progressViewStyle(.linear) }
                         }
@@ -235,13 +347,13 @@ struct ContentView: View {
                 if model.running { Button("Cancel", role: .destructive, action: model.cancel) }
                 else { Button("Convert Queue", systemImage: "play.fill", action: model.start).buttonStyle(.borderedProminent).disabled(!model.jobs.contains { $0.state == "Waiting" }) }
             }
-        }.padding(24).frame(minWidth: 720, minHeight: 540)
+        }.padding(24).frame(minWidth: 720, minHeight: 560)
     }
 }
 @main struct GrooveDockApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
-        .defaultSize(width: 840, height: 640)
+        .defaultSize(width: 840, height: 660)
         .commands { CommandGroup(replacing: .newItem) {} }
     }
 }

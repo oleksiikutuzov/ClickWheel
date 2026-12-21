@@ -66,17 +66,23 @@ struct MediaInfo {
     var duration: Double
     var tags: [String: String]
     var artwork: Bool
+    var sampleRate = 44100
+    var bitrateKbps = 256
+    var codec = "alac"
     static func parse(_ text: String) throws -> MediaInfo {
         let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] ?? [:]
         let format = object["format"] as? [String: Any] ?? [:]
         let streams = object["streams"] as? [[String: Any]] ?? []
-        guard streams.contains(where: { $0["codec_type"] as? String == "audio" }) else { throw NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file has no readable audio stream."]) }
+        guard let audio = streams.first(where: { $0["codec_type"] as? String == "audio" }) else { throw NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file has no readable audio stream."]) }
         var tags = [String: String]()
         for stream in streams where stream["codec_type"] as? String == "audio" {
             for (key, value) in stream["tags"] as? [String: String] ?? [:] { tags[key.lowercased()] = value }
         }
         for (key, value) in format["tags"] as? [String: String] ?? [:] { tags[key.lowercased()] = value }
-        return MediaInfo(duration: Double(format["duration"] as? String ?? "0") ?? 0, tags: tags, artwork: streams.contains { ($0["disposition"] as? [String: Int])?["attached_pic"] == 1 })
+        let srate = Int(audio["sample_rate"] as? String ?? "44100") ?? 44100
+        let bps = Int(format["bit_rate"] as? String ?? audio["bit_rate"] as? String ?? "256000") ?? 256000
+        let codec = (audio["codec_name"] as? String ?? "alac").lowercased()
+        return MediaInfo(duration: Double(format["duration"] as? String ?? "0") ?? 0, tags: tags, artwork: streams.contains { ($0["disposition"] as? [String: Int])?["attached_pic"] == 1 }, sampleRate: srate, bitrateKbps: max(1, bps / 1000), codec: codec)
     }
 }
 enum Conversion {

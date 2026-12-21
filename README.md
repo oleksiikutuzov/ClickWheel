@@ -4,7 +4,9 @@ Native SwiftUI macOS 14+ app for Apple Silicon. Downloads Apple Music links via 
 
 ## Use
 
-Open `dist/GrooveDock.app`, choose an output folder, paste Apple Music URLs or add local audio files, choose a preset, and select Convert Queue. Use **Gamdl Sign In…** once to authenticate `gamdl auth` in Terminal. The iPod preset produces stereo ALAC at 16-bit / 44.1 kHz. Actual playback compatibility should be checked on your iPod and firmware.
+Open `dist/GrooveDock.app`, choose an output folder, paste Apple Music URLs or add local audio files, choose a preset, and select Convert Queue. Use **Gamdl Sign In…** once to authenticate `gamdl auth` in Terminal. The iPod preset produces stereo ALAC at 16-bit / 44.1 kHz.
+
+When a classic iPod (such as a 4th-gen monochrome iPod running stock firmware) is mounted, GrooveDock detects `iPod_Control` automatically. Enable **Push to iPod** to copy converted tracks into `iPod_Control/Music/Fxx` and append them non-destructively to `iPod_Control/iTunes/iTunesDB` (creating a `iTunesDB.groovedock.bak` backup first), or use **Push Completed** to transfer already-converted queue items, then eject safely with the eject button.
 
 Queued jobs run sequentially. Cancel stops the active job and leaves waiting jobs queued. Retry Failed requeues failed and cancelled jobs. Completed outputs can be revealed in Finder. Preferences persist through UserDefaults. Existing destinations are never overwritten; temporary outputs are removed after errors or cancellation. Source files are never modified.
 
