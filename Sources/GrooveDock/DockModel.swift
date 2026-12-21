@@ -486,7 +486,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         loadingAlbumKeys.insert(group.id)
         let key = group.id
         Task {
-            if let img = await Self.extractEmbeddedArtwork(from: sampleURL, maxDimension: 320) {
+            if let data = await Self.extractEmbeddedArtworkData(from: sampleURL),
+               let img = Self.downsampleImage(data: data, maxDimension: 320) {
                 albumArtwork[key] = img
                 if playingTrack?.albumKey == key { playingArtwork = img }
             }
@@ -504,7 +505,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         guard track.fileExists, let url = track.fileURL else { return }
         loadingAlbumKeys.insert(key)
         Task {
-            if let img = await Self.extractEmbeddedArtwork(from: url, maxDimension: 320) {
+            if let data = await Self.extractEmbeddedArtworkData(from: url),
+               let img = Self.downsampleImage(data: data, maxDimension: 320) {
                 albumArtwork[key] = img
                 if playingTrackID == track.id { playingArtwork = img }
             }
@@ -527,12 +529,12 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private nonisolated static func extractEmbeddedArtwork(from url: URL, maxDimension: Int) async -> NSImage? {
+    private nonisolated static func extractEmbeddedArtworkData(from url: URL) async -> Data? {
         let asset = AVURLAsset(url: url)
         if let common = try? await asset.load(.commonMetadata) {
             for item in common where item.commonKey == .commonKeyArtwork {
-                if let data = try? await item.load(.dataValue), let img = downsampleImage(data: data, maxDimension: maxDimension) {
-                    return img
+                if let data = try? await item.load(.dataValue), !data.isEmpty {
+                    return data
                 }
             }
         }
@@ -542,8 +544,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 for item in items where item.commonKey == .commonKeyArtwork
                     || item.identifier == .iTunesMetadataCoverArt
                     || item.identifier == .id3MetadataAttachedPicture {
-                    if let data = try? await item.load(.dataValue), let img = downsampleImage(data: data, maxDimension: maxDimension) {
-                        return img
+                    if let data = try? await item.load(.dataValue), !data.isEmpty {
+                        return data
                     }
                 }
             }

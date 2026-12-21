@@ -239,265 +239,155 @@ struct ContentView: View {
         }
     }
 
+    private var sidebarView: some View {
+        VStack(spacing: 0) {
+            List(DockSection.allCases, selection: $model.section) { item in
+                HStack(spacing: 8) {
+                    Label(item.rawValue, systemImage: item.icon)
+                        .symbolRenderingMode(.hierarchical)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let count = sidebarCount(for: item) {
+                        Text("\(count)")
+                            .font(.caption2.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                    }
+                }
+                .padding(.vertical, 3)
+                .tag(item)
+            }
+
+            // Floating Liquid Glass Device Dock Card in Sidebar
+            VStack(alignment: .leading, spacing: 9) {
+                if let info = model.deviceInfo {
+                    HStack(spacing: 10) {
+                        Image(systemName: "ipod")
+                            .font(.system(size: 22, weight: .medium))
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.tint)
+                        Text(info.name)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        HStack(spacing: 4) {
+                            Button { model.refreshIPod() } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless).help("Refresh iPod")
+                            Button { model.ejectIPod() } label: {
+                                Image(systemName: "eject.fill")
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless).help("Safely eject iPod").disabled(model.running)
+                        }
+                    }
+
+                    if info.totalBytes > 0 {
+                        let used = Double(max(0, info.totalBytes - info.freeBytes))
+                        ProgressView(value: used, total: Double(info.totalBytes))
+                            .controlSize(.mini)
+                            .tint(.accentColor)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("\(formatBytes(info.freeBytes)) free")
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                            .contentTransition(.numericText())
+                        Spacer(minLength: 6)
+                        if let pwr = model.powerStatus {
+                            HStack(spacing: 3) {
+                                Image(systemName: pwr.symbolName)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
+                                Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0) mA" } ?? "USB"))
+                                    .lineLimit(1)
+                            }
+                            .help(pwr.detailNote)
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ipod").foregroundStyle(.secondary)
+                        Text("No iPod Connected").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    Button("Select iPod…", action: model.chooseIPod)
+                        .glassButton()
+                        .padding(.top, 2)
+                        .disabled(model.running)
+                }
+            }
+            .padding(14)
+            .liquidGlassCard(cornerRadius: 16)
+            .padding(12)
+        }
+        .navigationSplitViewColumnWidth(min: 215, ideal: 236, max: 270)
+    }
+
+    @ViewBuilder
+    private var activeSectionView: some View {
+        switch model.section {
+        case .overview: OverviewView(model: model)
+        case .library: LibraryView(model: model)
+        case .playlists: PlaylistsView(model: model)
+        case .addMusic: ImportQueueView(model: model)
+        case .notes: NotesView(model: model)
+        }
+    }
+
+    @ViewBuilder
+    private var topBannerView: some View {
+        if !model.message.isEmpty || !model.infoBanner.isEmpty {
+            HStack(spacing: 12) {
+                if !model.message.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Text(model.message).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
+                    Spacer(minLength: 12)
+                    Button("Dismiss") { model.message = "" }.glassButton()
+                } else {
+                    if model.running { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "sparkles").foregroundStyle(.tint) }
+                    Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 12)
+                    if !model.running {
+                        Button { model.infoBanner = "" } label: {
+                            Image(systemName: "xmark").frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 11)
+            .liquidGlassCapsule(tint: model.message.isEmpty ? nil : .red.opacity(0.18))
+            .padding(.horizontal, 24).padding(.top, 10)
+        }
+    }
+
+    @ViewBuilder
+    private var bottomNowPlayingView: some View {
+        if model.isAnythingPlaying {
+            RichNowPlayingBar(model: model)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
-            VStack(spacing: 0) {
-                List(DockSection.allCases, selection: $model.section) { item in
-                    HStack(spacing: 8) {
-                        Label(item.rawValue, systemImage: item.icon)
-                            .symbolRenderingMode(.hierarchical)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        if let count = sidebarCount(for: item) {
-                            Text("\(count)")
-                                .font(.caption2.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        }
-                    }
-                    .padding(.vertical, 3)
-                    .tag(item)
-                }
-
-                // Floating Liquid Glass Device Dock Card in Sidebar
-                VStack(alignment: .leading, spacing: 9) {
-                    if let info = model.deviceInfo {
-                        HStack(spacing: 10) {
-                            Image(systemName: "ipod")
-                                .font(.system(size: 22, weight: .medium))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(.tint)
-                            Text(info.name)
-                                .font(.callout.weight(.semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 6)
-                            HStack(spacing: 4) {
-                                Button { model.refreshIPod() } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                        .frame(width: 24, height: 24)
-                                }
-                                .buttonStyle(.borderless).help("Refresh iPod")
-                                Button { model.ejectIPod() } label: {
-                                    Image(systemName: "eject.fill")
-                                        .frame(width: 24, height: 24)
-                                }
-                                .buttonStyle(.borderless).help("Safely eject iPod").disabled(model.running)
-                            }
-                        }
-
-                        if info.totalBytes > 0 {
-                            let used = Double(max(0, info.totalBytes - info.freeBytes))
-                            ProgressView(value: used, total: Double(info.totalBytes))
-                                .controlSize(.mini)
-                                .tint(.accentColor)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text("\(formatBytes(info.freeBytes)) free")
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                                .contentTransition(.numericText())
-                            Spacer(minLength: 6)
-                            if let pwr = model.powerStatus {
-                                HStack(spacing: 3) {
-                                    Image(systemName: pwr.symbolName)
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
-                                    Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0) mA" } ?? "USB"))
-                                        .lineLimit(1)
-                                }
-                                .help(pwr.detailNote)
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "ipod").foregroundStyle(.secondary)
-                            Text("No iPod Connected").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                        Button("Select iPod…", action: model.chooseIPod)
-                            .glassButton()
-                            .padding(.top, 2)
-                            .disabled(model.running)
-                    }
-                }
-                .padding(14)
-                .liquidGlassCard(cornerRadius: 16)
-                .padding(12)
-            }
-            .navigationSplitViewColumnWidth(min: 215, ideal: 236, max: 270)
+            sidebarView
         } detail: {
-            Group {
-                switch model.section {
-                case .overview: OverviewView(model: model)
-                case .library: LibraryView(model: model)
-                case .playlists: PlaylistsView(model: model)
-                case .addMusic: ImportQueueView(model: model)
-                case .notes: NotesView(model: model)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(model.section.rawValue)
-            .navigationSubtitle(subtitleText)
-            .toolbar {
-                switch model.section {
-                case .overview:
-                    if model.deviceInfo != nil {
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            Button("Push Files…", systemImage: "square.and.arrow.down", action: model.pushExistingFilesToIPod)
-                                .disabled(model.running)
-                            Button("Select Volume…", systemImage: "externaldrive", action: model.chooseIPod)
-                                .disabled(model.running)
-                        }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("Eject", systemImage: "eject.fill", action: model.ejectIPod)
-                                .disabled(model.running)
-                        }
-                    }
-                case .library:
-                    if model.ipodVolume != nil {
-                        ToolbarItem(placement: .principal) {
-                            Picker("View", selection: $model.libraryViewMode) {
-                                ForEach(LibraryViewMode.allCases) { mode in
-                                    Label(mode.rawValue, systemImage: mode.icon).tag(mode)
-                                }
-                            }
-                            .liquidGlassTabs()
-                            .onChange(of: model.libraryViewMode) { _, _ in model.selectedAlbumKey = nil }
-                        }
-
-                        ToolbarItem(placement: .primaryAction) {
-                            Menu {
-                                Picker("Filter", selection: $model.libraryFilter) {
-                                    ForEach(LibraryFilter.allCases) { Text($0.rawValue).tag($0) }
-                                }
-                                Divider()
-                                Picker("Sort", selection: $model.librarySort) {
-                                    ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0) }
-                                }
-                            } label: {
-                                Label(
-                                    model.libraryFilter == .all ? "Filter & Sort" : model.libraryFilter.rawValue,
-                                    systemImage: model.libraryFilter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
-                                )
-                            }
-                        }
-
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            if !model.selectedTrackIDs.isEmpty {
-                                Button("Edit Tags…", systemImage: "tag") {
-                                    model.openTagEditor(for: model.selectedTrackIDs)
-                                }.disabled(model.running)
-                            }
-                            if !model.userPlaylists.isEmpty && !model.selectedTrackIDs.isEmpty {
-                                Menu("Add to Playlist", systemImage: "text.badge.plus") {
-                                    ForEach(model.userPlaylists) { pl in
-                                        Button(pl.name) { model.addTracks(Array(model.selectedTrackIDs), to: pl) }
-                                    }
-                                }.disabled(model.running)
-                            }
-                            Button(model.selectedTrackIDs.isEmpty ? "Extract All…" : "Extract (\(model.selectedTrackIDs.count))…",
-                                   systemImage: "square.and.arrow.up") {
-                                model.extractTracksToMac()
-                            }.disabled(model.running || model.tracks.isEmpty)
-                        }
-
-                        if !model.selectedTrackIDs.isEmpty {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("Delete", systemImage: "trash", role: .destructive) {
-                                    model.deleteTracksFromIPod(model.selectedTrackIDs)
-                                }.disabled(model.running)
-                            }
-                        }
-                    }
-                case .playlists:
-                    if model.ipodVolume != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("AI Crate Digger…", systemImage: "sparkles") {
-                                model.showCrateDiggerSheet = true
-                            }
-                            .disabled(model.running || model.aiGenerating || model.tracks.isEmpty)
-                        }
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            if !model.pinnedPlaylists.isEmpty {
-                                Button("Sync Pinned (\(model.pinnedPlaylists.count))", systemImage: "pin.fill") {
-                                    model.syncPinnedPlaylistsNow(silentIfUpToDate: false)
-                                }
-                                .disabled(model.running)
-                            }
-                            Button("Import M3U…", systemImage: "square.and.arrow.down", action: model.importM3UPlaylist)
-                                .disabled(model.running)
-                        }
-                    }
-                case .addMusic:
-                    ToolbarItem(placement: .primaryAction) {
-                        if model.gamdlAuthenticated {
-                            Menu {
-                                Button("Sign In Again…") { model.signInGamdl(again: true) }
-                                Button("Log Out", role: .destructive, action: model.logoutGamdl)
-                            } label: {
-                                Label("Gamdl Signed In", systemImage: "checkmark.circle.fill")
-                            }.disabled(model.running)
-                        } else {
-                            Button("Gamdl Sign In…", systemImage: "person.badge.key") {
-                                model.signInGamdl()
-                            }.disabled(model.running)
-                        }
-                    }
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        if model.ipodVolume != nil {
-                            Button("Push Files…", systemImage: "ipod", action: model.pushExistingFilesToIPod)
-                                .disabled(model.running)
-                        }
-                        Button("Add Audio…", systemImage: "plus", action: model.addFiles)
-                            .keyboardShortcut("o")
-                    }
-                case .notes:
-                    if model.ipodVolume != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("Generate Pocket Lyrics", systemImage: "music.mic") {
-                                model.exportPocketLyricsToNotes(for: model.tracks)
-                            }.disabled(model.running || model.tracks.isEmpty)
-                        }
-                    }
-                }
-            }
-            .safeAreaInset(edge: .top) {
-                if !model.message.isEmpty || !model.infoBanner.isEmpty {
-                    HStack(spacing: 12) {
-                        if !model.message.isEmpty {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                            Text(model.message).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
-                            Spacer(minLength: 12)
-                            Button("Dismiss") { model.message = "" }.glassButton()
-                        } else {
-                            if model.running { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "sparkles").foregroundStyle(.tint) }
-                            Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 12)
-                            if !model.running {
-                                Button { model.infoBanner = "" } label: {
-                                    Image(systemName: "xmark").frame(width: 22, height: 22)
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 11)
-                    .liquidGlassCapsule(tint: model.message.isEmpty ? nil : .red.opacity(0.18))
-                    .padding(.horizontal, 24).padding(.top, 10)
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if model.isAnythingPlaying {
-                    RichNowPlayingBar(model: model)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 16)
-                }
-            }
+            activeSectionView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle(model.section.rawValue)
+                .navigationSubtitle(subtitleText)
+                .safeAreaInset(edge: .top) { topBannerView }
+                .safeAreaInset(edge: .bottom) { bottomNowPlayingView }
         }
         .sheet(isPresented: $model.showTagEditor) {
             TagEditorSheet(model: model)
@@ -897,6 +787,18 @@ private struct OverviewView: View {
                 .padding(28)
             }
             .liquidScrollEdge()
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Push Files…", systemImage: "square.and.arrow.down", action: model.pushExistingFilesToIPod)
+                        .disabled(model.running)
+                    Button("Select Volume…", systemImage: "externaldrive", action: model.chooseIPod)
+                        .disabled(model.running)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Eject", systemImage: "eject.fill", action: model.ejectIPod)
+                        .disabled(model.running)
+                }
+            }
         } else {
             NoIPodView(model: model)
         }
@@ -1021,6 +923,58 @@ private struct LibraryView: View {
                 }
             }
             .searchable(text: $model.librarySearch, prompt: "Search title, artist, album, genre, or year")
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("View", selection: $model.libraryViewMode) {
+                        ForEach(LibraryViewMode.allCases) { mode in
+                            Label(mode.rawValue, systemImage: mode.icon).tag(mode)
+                        }
+                    }
+                    .liquidGlassTabs()
+                    .onChange(of: model.libraryViewMode) { _, _ in model.selectedAlbumKey = nil }
+                }
+
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Picker("Filter", selection: $model.libraryFilter) {
+                            ForEach(LibraryFilter.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        Divider()
+                        Picker("Sort", selection: $model.librarySort) {
+                            ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                    } label: {
+                        Label(
+                            model.libraryFilter == .all ? "Filter & Sort" : model.libraryFilter.rawValue,
+                            systemImage: model.libraryFilter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill"
+                        )
+                    }
+                }
+
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !model.selectedTrackIDs.isEmpty {
+                        Button("Edit Tags…", systemImage: "tag") {
+                            model.openTagEditor(for: model.selectedTrackIDs)
+                        }.disabled(model.running)
+                    }
+                    if !model.userPlaylists.isEmpty && !model.selectedTrackIDs.isEmpty {
+                        Menu("Add to Playlist", systemImage: "text.badge.plus") {
+                            ForEach(model.userPlaylists) { pl in
+                                Button(pl.name) { model.addTracks(Array(model.selectedTrackIDs), to: pl) }
+                            }
+                        }.disabled(model.running)
+                    }
+                    Button(model.selectedTrackIDs.isEmpty ? "Extract All…" : "Extract (\(model.selectedTrackIDs.count))…",
+                           systemImage: "square.and.arrow.up") {
+                        model.extractTracksToMac()
+                    }.disabled(model.running || model.tracks.isEmpty)
+                    if !model.selectedTrackIDs.isEmpty {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            model.deleteTracksFromIPod(model.selectedTrackIDs)
+                        }.disabled(model.running)
+                    }
+                }
+            }
         }
     }
 }
@@ -1718,7 +1672,29 @@ private struct PlaylistsView: View {
                         )
                     }
                 }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if model.ipodVolume != nil {
+                    Button("AI Crate Digger…", systemImage: "sparkles") {
+                        model.showCrateDiggerSheet = true
+                    }
+                    .disabled(model.running || model.aiGenerating || model.tracks.isEmpty)
+                }
             }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if model.ipodVolume != nil && !model.pinnedPlaylists.isEmpty {
+                    Button("Sync Pinned (\(model.pinnedPlaylists.count))", systemImage: "pin.fill") {
+                        model.syncPinnedPlaylistsNow(silentIfUpToDate: false)
+                    }
+                    .disabled(model.running)
+                }
+                if model.ipodVolume != nil {
+                    Button("Import M3U…", systemImage: "square.and.arrow.down", action: model.importM3UPlaylist)
+                        .disabled(model.running)
+                }
+            }
+        }
     }
 
     private func makePlaylist() {
@@ -1856,6 +1832,30 @@ private struct ImportQueueView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if model.gamdlAuthenticated {
+                    Menu {
+                        Button("Sign In Again…") { model.signInGamdl(again: true) }
+                        Button("Log Out", role: .destructive, action: model.logoutGamdl)
+                    } label: {
+                        Label("Gamdl Signed In", systemImage: "checkmark.circle.fill")
+                    }.disabled(model.running)
+                } else {
+                    Button("Gamdl Sign In…", systemImage: "person.badge.key") {
+                        model.signInGamdl()
+                    }.disabled(model.running)
+                }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if model.ipodVolume != nil {
+                    Button("Push Files…", systemImage: "ipod", action: model.pushExistingFilesToIPod)
+                        .disabled(model.running)
+                }
+                Button("Add Audio…", systemImage: "plus", action: model.addFiles)
+                    .keyboardShortcut("o")
+            }
+        }
     }
 }
 
@@ -2398,6 +2398,13 @@ private struct NotesView: View {
                     model.draftNoteBody = first.content
                 } else if model.notes.isEmpty && model.draftNoteTitle.isEmpty {
                     model.draftNoteTitle = "Welcome"
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Generate Pocket Lyrics", systemImage: "music.mic") {
+                        model.exportPocketLyricsToNotes(for: model.tracks)
+                    }.disabled(model.running || model.tracks.isEmpty)
                 }
             }
         }
