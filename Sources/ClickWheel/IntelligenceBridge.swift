@@ -178,7 +178,7 @@ enum IntelligenceBridge {
 
         let kindWord = entity == .album ? "albums" : "songs"
         let instructions = """
-        You are GrooveDock's knowledgeable music curator for a classic Click Wheel iPod listener.
+        You are ClickWheel's knowledgeable music curator for a classic Click Wheel iPod listener.
         Recommend real, well-recorded \(kindWord) available on Apple Music that match the user's request and taste profile without repeating music they already own.
         Output ONLY 6 lines in this exact pipe-delimited format and nothing else:
         PICK | Artist Name | \(entity == .album ? "Album Title" : "Song Title") | Short vivid reason why it fits (max 16 words)
@@ -330,7 +330,7 @@ enum IntelligenceBridge {
     }
 
     private static func intelligenceError(_ text: String) -> NSError {
-        NSError(domain: "GrooveDock", code: 6, userInfo: [NSLocalizedDescriptionKey: text])
+        NSError(domain: "ClickWheel", code: 6, userInfo: [NSLocalizedDescriptionKey: text])
     }
 }
 
@@ -381,7 +381,7 @@ struct BuildIPodPlaylistIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let vol = IPod.connectedVolumes().first else {
-            throw NSError(domain: "GrooveDock", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connect your iPod first."])
+            throw NSError(domain: "ClickWheel", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connect your iPod first."])
         }
         let lib = try IPod.loadLibrary(from: vol)
         let curated = try await IntelligenceBridge.curatePlaylistFromIPod(prompt: prompt, tracks: lib.tracks)
@@ -390,7 +390,7 @@ struct BuildIPodPlaylistIntent: AppIntent {
     }
 }
 
-struct GrooveDockShortcuts: AppShortcutsProvider {
+struct ClickWheelShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: DiscoverAndSyncIPodIntent(),

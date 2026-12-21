@@ -1,4 +1,4 @@
-name: Build & Test GrooveDock
+name: Build & Test ClickWheel
 
 on:
   workflow_dispatch:
@@ -49,22 +49,22 @@ jobs:
       - name: Run Core & iTunesDB Test Suite
         run: ./scripts/test.sh
 
-      - name: Build & Sign GrooveDock.app
+      - name: Build & Sign ClickWheel.app
         run: ./scripts/build.sh
 
       - name: Verify Headless Agent CLI
-        run: ./scripts/groovedock --help
+        run: ./scripts/clickwheel --help
 
-      - name: Archive GrooveDock.app
+      - name: Archive ClickWheel.app
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/GrooveDock.app GrooveDock-macOS-arm64.zip
-          shasum -a 256 GrooveDock-macOS-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/ClickWheel.app ClickWheel-macOS-arm64.zip
+          shasum -a 256 ClickWheel-macOS-arm64.zip
 
       - name: Upload App Bundle Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: GrooveDock-macOS-arm64
-          path: GrooveDock-macOS-arm64.zip
+          name: ClickWheel-macOS-arm64
+          path: ClickWheel-macOS-arm64.zip
           retention-days: 14
 
       - name: Publish GitHub Release on Tag
@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" GrooveDock-macOS-arm64.zip --clobber
+            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" GrooveDock-macOS-arm64.zip --generate-notes --title "GrooveDock ${GITHUB_REF_NAME}"
+            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
           fi

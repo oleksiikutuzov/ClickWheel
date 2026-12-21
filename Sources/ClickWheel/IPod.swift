@@ -1136,10 +1136,14 @@ enum IPod {
         guard let control = resolveCaseInsensitiveChild(in: volumeURL, named: "iPod_Control"),
               let itunes = resolveCaseInsensitiveChild(in: control, named: "iTunes") else { return [] }
         var snapshots = [IPodBackupSnapshot]()
-        let defaultBak = itunes.appendingPathComponent("iTunesDB.groovedock.bak")
+        let defaultBak = itunes.appendingPathComponent("iTunesDB.clickwheel.bak")
+        let legacyBak = itunes.appendingPathComponent("iTunesDB.groovedock.bak")
         if FileManager.default.fileExists(atPath: defaultBak.path) {
             let vals = try? defaultBak.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
             snapshots.append(IPodBackupSnapshot(name: "Initial Automatic Backup", url: defaultBak, date: vals?.contentModificationDate ?? Date.distantPast, sizeBytes: Int64(vals?.fileSize ?? 0)))
+        } else if FileManager.default.fileExists(atPath: legacyBak.path) {
+            let vals = try? legacyBak.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            snapshots.append(IPodBackupSnapshot(name: "Initial Automatic Backup", url: legacyBak, date: vals?.contentModificationDate ?? Date.distantPast, sizeBytes: Int64(vals?.fileSize ?? 0)))
         }
         let backupsDir = itunes.appendingPathComponent("Backups")
         if let files = try? FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: []) {
@@ -1468,15 +1472,17 @@ enum IPod {
     }
 
     private static func ensureDefaultBackup(originalData: Data, itunesDir: URL) {
-        let backupURL = itunesDir.appendingPathComponent("iTunesDB.groovedock.bak")
-        if !FileManager.default.fileExists(atPath: backupURL.path) {
+        let backupURL = itunesDir.appendingPathComponent("iTunesDB.clickwheel.bak")
+        let legacyBackupURL = itunesDir.appendingPathComponent("iTunesDB.groovedock.bak")
+        if !FileManager.default.fileExists(atPath: backupURL.path)
+            && !FileManager.default.fileExists(atPath: legacyBackupURL.path) {
             try? originalData.write(to: backupURL, options: .atomic)
         }
     }
 
     private static func writeDatabaseAtomically(_ data: Data, to dbURL: URL, in itunesDir: URL) throws {
         let fm = FileManager.default
-        let tempDB = itunesDir.appendingPathComponent(".iTunesDB.groovedock.\(UUID().uuidString)")
+        let tempDB = itunesDir.appendingPathComponent(".iTunesDB.clickwheel.\(UUID().uuidString)")
         try data.write(to: tempDB)
         syncFile(at: tempDB)
         if fm.fileExists(atPath: dbURL.path) {
@@ -2550,7 +2556,7 @@ enum IPod {
     }
 
     private static func ipodError(_ text: String) -> NSError {
-        NSError(domain: "GrooveDock", code: 3, userInfo: [NSLocalizedDescriptionKey: text])
+        NSError(domain: "ClickWheel", code: 3, userInfo: [NSLocalizedDescriptionKey: text])
     }
 }
 

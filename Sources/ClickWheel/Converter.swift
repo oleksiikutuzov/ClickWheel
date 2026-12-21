@@ -161,7 +161,7 @@ struct MediaInfo: Equatable, Sendable {
         let format = object["format"] as? [String: Any] ?? [:]
         let streams = object["streams"] as? [[String: Any]] ?? []
         guard let audio = streams.first(where: { $0["codec_type"] as? String == "audio" }) else {
-            throw NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file has no readable audio stream."])
+            throw NSError(domain: "ClickWheel", code: 1, userInfo: [NSLocalizedDescriptionKey: "This file has no readable audio stream."])
         }
         var tags = [String: String]()
         for stream in streams where stream["codec_type"] as? String == "audio" {

@@ -1,13 +1,15 @@
-# GrooveDock
+# ClickWheel
 
-A native macOS app for managing **Classic Click Wheel iPods** on Apple Silicon (macOS 14+, with native macOS 26+ Liquid Glass UI). Sync your iPod with `Music.app` like an offline playlist, manage songs, playlists, ratings, and notes, convert local or Apple Music tracks into iPod-friendly audio, and optionally connect AI agents over CLI or MCP.
+*(formerly GrooveDock)*
+
+A native macOS app for managing **Classic Click Wheel iPods** on Apple Silicon (macOS 14+, with native macOS 26+ Liquid Glass UI)—built with stock-firmware iPods today and room to grow for custom firmwares and Sprout Pi. Sync your iPod with `Music.app` like an offline playlist, manage songs, playlists, ratings, and notes, convert local or Apple Music tracks into iPod-friendly audio, and optionally connect AI agents over CLI or MCP.
 
 > [!NOTE]
-> **Heads up — GrooveDock is vibecoded.** It was built conversationally with AI agents rather than hand-crafted over years. It works well in daily use and includes safety checks (atomic database writes and automatic backups), **but you should still keep your own backup / snapshot of your iPod's music database** before making big changes. GrooveDock saves an initial backup automatically (`iTunesDB.groovedock.bak`) and lets you create/restore named snapshots right from **Overview**.
+> **Heads up — ClickWheel is vibecoded.** It was built conversationally with AI agents rather than hand-crafted over years. It works well in daily use and includes safety checks (atomic database writes and automatic backups), **but you should still keep your own backup / snapshot of your iPod's music database** before making big changes. ClickWheel saves an initial backup automatically (`iTunesDB.clickwheel.bak`, and recognizes legacy `iTunesDB.groovedock.bak`) and lets you create/restore named snapshots right from **Overview**.
 
-## What GrooveDock Does & Which iPods Work
+## What ClickWheel Does & Which iPods Work
 
-Think of GrooveDock as a modern, lightweight replacement for classic iTunes on your Mac—tailored for older stock-firmware iPods that Finder/Music no longer love working with.
+Think of ClickWheel as a modern, lightweight replacement for classic iTunes on your Mac—tailored for older stock-firmware iPods that Finder/Music no longer love working with.
 
 **Supported (stock firmware):**
 - Classic Click Wheel iPods **up to 5.5G** — for example, **4th-gen monochrome**, **4th-gen Photo/Color**, **5G / 5.5G Video**, and earlier plain-`iTunesDB` models.
@@ -16,7 +18,7 @@ Think of GrooveDock as a modern, lightweight replacement for classic iTunes on y
 - **iPod Classic 6G / 6.5G / 7G**
 - **iPod nano 3G and newer**
 - **iPod touch / iPhone / iPad**
-- (Newer devices require signed `iTunesCDB` / `hash58` / `hash72` databases that stock GrooveDock intentionally does not modify.)
+- (Newer devices require signed `iTunesCDB` / `hash58` / `hash72` databases that stock ClickWheel intentionally does not modify.)
 
 ### Highlights
 
@@ -31,37 +33,37 @@ Think of GrooveDock as a modern, lightweight replacement for classic iTunes on y
 The easiest mental model is **Apple Music offline downloads on an iPhone**:
 
 ```text
-   Click Wheel iPod  ◄────►  GrooveDock  ◄────►  Apple Music / Music.app
+   Click Wheel iPod  ◄────►  ClickWheel  ◄────►  Apple Music / Music.app
    (offline player)           (bridge)             (source of truth)
 ```
 
 1. **Additive play & skip counts:** Plays and skips you rack up on the road with the Click Wheel are **added** on top of your `Music.app` counts instead of overwriting them (using a small local baseline ledger so counts aren't double-counted).
-2. **Two-way star ratings & Favorites:** Rate a song on your iPod or in GrooveDock and it updates `Music.app` (5 ★ maps cleanly to Favorites); changes in `Music.app` flow back to the iPod.
+2. **Two-way star ratings & Favorites:** Rate a song on your iPod or in ClickWheel and it updates `Music.app` (5 ★ maps cleanly to Favorites); changes in `Music.app` flow back to the iPod.
 3. **Most recent "Last Played" wins:** Whichever device played the track more recently sets the timestamp.
 4. **Playlist sync:** Pull `Music.app` playlists onto your iPod (and pin your favorites to stay up to date whenever you plug in). On-The-Go playlists made on the Click Wheel are merged into `iTunesDB` and can mirror back to `Music.app`.
-5. **Local DRM-free caching:** Downloaded or converted tracks are saved as regular audio files in `~/Music/GrooveDock` on your Mac first, then copied onto the iPod as iPod-compatible audio (16-bit / 44.1 kHz stereo ALAC by default), so your library isn't trapped on a single spinning drive.
+5. **Local DRM-free caching:** Downloaded or converted tracks are saved as regular audio files in `~/Music/ClickWheel` (or `~/Music/GrooveDock` if upgrading from GrooveDock) on your Mac first, then copied onto the iPod as iPod-compatible audio (16-bit / 44.1 kHz stereo ALAC by default), so your library isn't trapped on a single spinning drive.
 
 ## Where Everything Is Stored
 
-Nothing is stored inside `GrooveDock.app` itself, so **you can safely move `GrooveDock.app` into `/Applications` (or replace it with a newer build)** without losing your queue, sync history, downloads, or preferences.
+Nothing is stored inside `ClickWheel.app` itself, so **you can safely move `ClickWheel.app` into `/Applications` (or replace it with a newer build)** without losing your queue, sync history, downloads, or preferences. Upgrading from GrooveDock automatically migrates your sync ledger, queue, and settings while preserving `~/Music/GrooveDock` so existing `Music.app` links stay intact.
 
 | Location | Lives on | What it stores |
 | --- | --- | --- |
 | `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB` | iPod | Your iPod's master music, playlist, play count, and rating database |
-| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB.groovedock.bak` | iPod | Initial automatic backup created before GrooveDock's first write |
+| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB.clickwheel.bak` | iPod | Initial automatic backup created before ClickWheel's first write (legacy `.groovedock.bak` also recognized) |
 | `/Volumes/<iPod>/iPod_Control/iTunes/Backups/*.bak` | iPod | Manual and automatic safety snapshots (pre-repair, pre-restore, etc.) |
 | `/Volumes/<iPod>/Notes/` | iPod | Plain-text notes, Pocket Lyrics, and liner notes (`< 4 KB` per file) |
-| `~/Library/Application Support/GrooveDock/music-sync-ledger.json` | Mac | Baseline play/skip/rating history for lossless two-way `Music.app` sync |
-| `~/Library/Application Support/GrooveDock/transfer-queue.json` | Mac | Persistent download/transfer queue (survives restarts & works when app is closed) |
-| `~/Music/GrooveDock/` | Mac | Local DRM-free downloaded and converted audio archive (default output folder) |
-| `UserDefaults` (`local.groovedock.app`) | Mac | App preferences (preset, output path, Sound Check, auto-sync toggles, pinned playlists) |
+| `~/Library/Application Support/ClickWheel/music-sync-ledger.json` | Mac | Baseline play/skip/rating history for lossless two-way `Music.app` sync (auto-migrated from `GrooveDock/`) |
+| `~/Library/Application Support/ClickWheel/transfer-queue.json` | Mac | Persistent download/transfer queue (survives restarts & works when app is closed) |
+| `~/Music/ClickWheel/` | Mac | Local DRM-free downloaded and converted audio archive (keeps `~/Music/GrooveDock/` if it already exists) |
+| `UserDefaults` (`local.clickwheel.app`) | Mac | App preferences (preset, output path, Sound Check, auto-sync toggles, pinned playlists; migrated from `local.groovedock.app`) |
 | `~/.gamdl/apple-auth.json` *(optional)* | Mac | Your Apple Music auth file for `gamdl`, if you set up Apple Music downloads |
 
 ## Installing & Moving to `/Applications`
 
-1. Build `dist/GrooveDock.app` (see [Build and Test](#build-and-test)) or download a release build.
-2. Quit GrooveDock if it's running (`⌘Q`), then drag or copy `dist/GrooveDock.app` into `/Applications`.
-3. Open **GrooveDock** from `/Applications`. On first run, macOS may ask for:
+1. Build `dist/ClickWheel.app` (see [Build and Test](#build-and-test)) or download a release build.
+2. Quit ClickWheel if it's running (`⌘Q`), then drag or copy `dist/ClickWheel.app` into `/Applications`.
+3. Open **ClickWheel** from `/Applications`. On first run, macOS may ask for:
    - **Removable Volumes** — to read/write your connected iPod.
    - **Media & Apple Music** — to read your `Music.app` playlists and library.
    - **Automation (`Music.app`)** — to sync star ratings, Favorites, and play counts back to `Music.app`.
@@ -69,7 +71,7 @@ Nothing is stored inside `GrooveDock.app` itself, so **you can safely move `Groo
 
 ### Optional External Tools (`ffmpeg` & `gamdl`)
 
-GrooveDock works for browsing, playlists, notes, ratings, and local MP3/AAC/ALAC files out of the box. For **audio conversion, Sound Check loudness leveling, and Apple Music downloads**, install these optional CLI tools:
+ClickWheel works for browsing, playlists, notes, ratings, and local MP3/AAC/ALAC files out of the box. For **audio conversion, Sound Check loudness leveling, and Apple Music downloads**, install these optional CLI tools:
 
 ```zsh
 # Audio conversion & Sound Check loudness leveling
@@ -80,7 +82,7 @@ brew install pipx
 pipx install gamdl
 ```
 
-GrooveDock finds `ffmpeg`, `ffprobe`, and `gamdl` automatically across Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx venvs, and `PATH`. Nothing external is bundled inside the app.
+ClickWheel finds `ffmpeg`, `ffprobe`, and `gamdl` automatically across Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx venvs, and `PATH`. Nothing external is bundled inside the app.
 
 ## Agent Connector (CLI, MCP & URL Scheme)
 
@@ -88,42 +90,43 @@ Let AI tools inspect your listening stats, check what's on your iPod, sync with 
 
 ### 1. CLI
 
-Run via `./scripts/groovedock` (from this repo) or directly via `/Applications/GrooveDock.app/Contents/MacOS/GrooveDock`:
+Run via `./scripts/clickwheel` (from this repo) or directly via `/Applications/ClickWheel.app/Contents/MacOS/ClickWheel`:
 
 ```zsh
-./scripts/groovedock status
-./scripts/groovedock library "Daft Punk"
-./scripts/groovedock playlist "Late Night Drive" "Daft Punk One More Time"
-./scripts/groovedock search "Boards of Canada" --type album
-./scripts/groovedock download "Boards of Canada - Music Has the Right to Children" --playlist "Recommended"
-./scripts/groovedock queue "Aphex Twin - Selected Ambient Works 85-92" --playlist "Recommended"
-./scripts/groovedock queue --list
-./scripts/groovedock sync-music
+./scripts/clickwheel status
+./scripts/clickwheel library "Daft Punk"
+./scripts/clickwheel playlist "Late Night Drive" "Daft Punk One More Time"
+./scripts/clickwheel search "Boards of Canada" --type album
+./scripts/clickwheel download "Boards of Canada - Music Has the Right to Children" --playlist "Recommended"
+./scripts/clickwheel queue "Aphex Twin - Selected Ambient Works 85-92" --playlist "Recommended"
+./scripts/clickwheel queue --list
+./scripts/clickwheel sync-music
 ```
 
 ### 2. Model Context Protocol (`--mcp`)
 
 Exposes `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, `enqueue_in_app`, and `sync_music_library`.
 
-If you moved GrooveDock to `/Applications`, use:
+If you moved ClickWheel to `/Applications`, use:
 
 ```json
 {
   "mcpServers": {
-    "groovedock": {
-      "command": "/Applications/GrooveDock.app/Contents/MacOS/GrooveDock",
+    "clickwheel": {
+      "command": "/Applications/ClickWheel.app/Contents/MacOS/ClickWheel",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
-If running from your build checkout instead, point `"command"` at `/ABSOLUTE/PATH/TO/GrooveDock/dist/GrooveDock.app/Contents/MacOS/GrooveDock`.
+If running from your build checkout instead, point `"command"` at `/ABSOLUTE/PATH/TO/REPO/dist/ClickWheel.app/Contents/MacOS/ClickWheel`.
 
-### 3. URL Scheme (`groovedock://`)
+### 3. URL Scheme (`clickwheel://`)
 
-- `groovedock://search?q=Air+Moon+Safari&type=album`
-- `groovedock://enqueue?q=Justice+Cross&playlist=Recommendations&autostart=1`
+- `clickwheel://search?q=Air+Moon+Safari&type=album`
+- `clickwheel://enqueue?q=Justice+Cross&playlist=Recommendations&autostart=1`
+- *(Legacy `groovedock://` links remain supported for backwards compatibility.)*
 
 ## Build and Test
 
@@ -134,4 +137,4 @@ Requires macOS 14+ on Apple Silicon with Swift / Xcode Command Line Tools (no ex
 ./scripts/build.sh
 ```
 
-`./scripts/build.sh` outputs `dist/GrooveDock.app` with an ad-hoc signature. Quit (`⌘Q`) and reopen any running copy of GrooveDock to pick up a new build.
+`./scripts/build.sh` outputs `dist/ClickWheel.app` with an ad-hoc signature. Quit (`⌘Q`) and reopen any running copy of ClickWheel to pick up a new build.

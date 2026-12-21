@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 ROOT="${0:A:h:h}"
-BIN="$ROOT/dist/GrooveDock.app/Contents/MacOS/GrooveDock"
+BIN="$ROOT/dist/ClickWheel.app/Contents/MacOS/ClickWheel"
 if [[ ! -x "$BIN" ]]; then
   "$ROOT/scripts/build.sh" >&2
 fi

@@ -238,7 +238,7 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(overwriteSync, IPodSyncResult(added: 0, overwritten: 1, skipped: 0, totalTracks: 2))
 
         let dbURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB")
-        let bakURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB.groovedock.bak")
+        let bakURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB.clickwheel.bak")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: bakURL.path))
         let dbBytes = try Data(contentsOf: dbURL)
@@ -504,11 +504,11 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
 
     func testAgentConnectorAndMCP() async throws {
         // GUI LaunchServices flags must NOT trigger headless mode
-        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["/Applications/GrooveDock.app/Contents/MacOS/GrooveDock"]))
-        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "-NSDocumentRevisionsDebugMode", "YES"]))
-        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "status"]))
-        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "--mcp"]))
-        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["GrooveDock", "download", "Daft Punk"]))
+        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["/Applications/ClickWheel.app/Contents/MacOS/ClickWheel"]))
+        XCTAssertFalse(AgentBridge.shouldRunHeadless(arguments: ["ClickWheel", "-NSDocumentRevisionsDebugMode", "YES"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["ClickWheel", "status"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["ClickWheel", "--mcp"]))
+        XCTAssertTrue(AgentBridge.shouldRunHeadless(arguments: ["ClickWheel", "download", "Daft Punk"]))
 
         // Deep link builder & parser round-trips
         let sampleURL = try XCTUnwrap(URL(string: "https://music.apple.com/us/album/discovery/697194953"))
@@ -529,7 +529,7 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
                 autostart: true
             )
         )
-        let searchLink = try XCTUnwrap(URL(string: "groovedock://search?q=Aphex+Twin&type=song"))
+        let searchLink = try XCTUnwrap(URL(string: "clickwheel://search?q=Aphex+Twin&type=song"))
         XCTAssertEqual(AgentBridge.parseDeepLink(searchLink), .search(query: "Aphex Twin", entity: .song))
         XCTAssertEqual(AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "https://example.com"))), nil)
 
@@ -679,7 +679,13 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertNotEqual(unknownReply["error"] as? [String: Any] == nil, true)
 
         // Headless persistent queue CLI / MCP helper verification
+        XCTAssertEqual(AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "clickwheel://start"))), .startQueue)
+        // Legacy groovedock:// deep links stay supported
         XCTAssertEqual(AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "groovedock://start"))), .startQueue)
+        XCTAssertEqual(
+            AgentBridge.parseDeepLink(try XCTUnwrap(URL(string: "groovedock://search?q=Air&type=album"))),
+            .search(query: "Air", entity: .album)
+        )
         let queueFile = root.appendingPathComponent("cli-queue.json")
         let queued = try await AgentBridge.queueItemsToDisk(
             inputs: ["https://music.apple.com/us/album/discovery/697194953", hiResFlac.path],
@@ -1086,6 +1092,44 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             )
             XCTAssertTrue(syncedPlan.missingOffsets.isEmpty)
             XCTAssertTrue(!syncedPlan.needsOrderUpdate)
+
+            // ClickWheelStorage legacy migration & archive root preservation
+            let mockAppSupport = archiveRoot.appendingPathComponent("_appSupport", isDirectory: true)
+            let legacyDir = mockAppSupport.appendingPathComponent("GrooveDock", isDirectory: true)
+            try fm.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+            let legacyLedger = legacyDir.appendingPathComponent("music-sync-ledger.json")
+            try Data("{\"devices\":{}}".utf8).write(to: legacyLedger)
+
+            let migratedURL = ClickWheelStorage.migrateLegacyFileIfNeeded(named: "music-sync-ledger.json", baseAppSupport: mockAppSupport)
+            XCTAssertEqual(migratedURL.deletingLastPathComponent().lastPathComponent, "ClickWheel")
+            XCTAssertTrue(fm.fileExists(atPath: migratedURL.path))
+            XCTAssertEqual(try Data(contentsOf: migratedURL), Data("{\"devices\":{}}".utf8))
+            // Second call must NOT overwrite existing ClickWheel file
+            try Data("{\"devices\":{\"sn:NEW\":{\"tracksByKey\":{}}}}".utf8).write(to: migratedURL)
+            let migratedAgain = ClickWheelStorage.migrateLegacyFileIfNeeded(named: "music-sync-ledger.json", baseAppSupport: mockAppSupport)
+            XCTAssertEqual(try String(contentsOf: migratedAgain, encoding: .utf8), "{\"devices\":{\"sn:NEW\":{\"tracksByKey\":{}}}}")
+
+            // defaultMusicArchiveRoot preserves ~/Music/GrooveDock if present, uses ~/Music/ClickWheel otherwise
+            let cleanHome = archiveRoot.appendingPathComponent("_cleanHome", isDirectory: true)
+            let legacyHome = archiveRoot.appendingPathComponent("_legacyHome", isDirectory: true)
+            try fm.createDirectory(at: legacyHome.appendingPathComponent("Music/GrooveDock"), withIntermediateDirectories: true)
+            XCTAssertEqual(
+                ClickWheelStorage.defaultMusicArchiveRoot(home: cleanHome, savedOutputPath: nil).lastPathComponent,
+                "ClickWheel"
+            )
+            XCTAssertEqual(
+                ClickWheelStorage.defaultMusicArchiveRoot(home: legacyHome, savedOutputPath: nil).lastPathComponent,
+                "GrooveDock"
+            )
+
+            // IPod.listSnapshots recognizes legacy iTunesDB.groovedock.bak
+            let legacyIPod = archiveRoot.appendingPathComponent("_legacyIPod", isDirectory: true)
+            let legacyITunes = legacyIPod.appendingPathComponent("iPod_Control/iTunes", isDirectory: true)
+            try fm.createDirectory(at: legacyITunes, withIntermediateDirectories: true)
+            try Data("mhbd".utf8).write(to: legacyITunes.appendingPathComponent("iTunesDB.groovedock.bak"))
+            let legacySnaps = IPod.listSnapshots(on: legacyIPod)
+            XCTAssertEqual(legacySnaps.count, 1)
+            XCTAssertEqual(legacySnaps[0].url.lastPathComponent, "iTunesDB.groovedock.bak")
         } catch {
             fatalError("Archive index test failed: \(error)")
         }

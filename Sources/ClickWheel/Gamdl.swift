@@ -171,7 +171,7 @@ enum Gamdl {
             if let hash = item.firstIndex(of: "#") { item = String(item[..<hash]) }
             let range = NSRange(item.startIndex..<item.endIndex, in: item)
             guard urlPattern.firstMatch(in: item, range: range) != nil, let url = URL(string: item) else {
-                throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid Apple Music URL: \(item)"])
+                throw NSError(domain: "ClickWheel", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid Apple Music URL: \(item)"])
             }
             if !urls.contains(url) { urls.append(url) }
         }
@@ -443,7 +443,7 @@ enum Gamdl {
         req.timeoutInterval = 10
         let (data, resp) = try await catalogSession.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Apple Music catalog search returned HTTP \(http.statusCode)."])
+            throw NSError(domain: "ClickWheel", code: 2, userInfo: [NSLocalizedDescriptionKey: "Apple Music catalog search returned HTTP \(http.statusCode)."])
         }
         return try parseCatalogJSON(data, fallbackCountry: country)
     }
@@ -501,7 +501,7 @@ enum Gamdl {
     static func authScript(executable: URL, signInAgain: Bool = false, directory: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let quoted = "'" + executable.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let flag = signInAgain ? " --sign-in-again" : ""
-        let scriptURL = directory.appendingPathComponent("groovedock-gamdl-auth.command")
+        let scriptURL = directory.appendingPathComponent("clickwheel-gamdl-auth.command")
         let body = "#!/bin/zsh\n\(quoted) auth\(flag)\nread -k 1 \"?Press any key to close...\"\n"
         try Data(body.utf8).write(to: scriptURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)

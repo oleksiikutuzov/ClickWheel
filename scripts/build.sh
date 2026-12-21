@@ -4,28 +4,28 @@ cd "${0:A:h:h}"
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --build-system native --disable-sandbox -c release --arch arm64
-APP="$PWD/dist/GrooveDock.app"
+APP="$PWD/dist/ClickWheel.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swift -module-cache-path "$PWD/.build/module-cache" scripts/icon.swift "$APP/Contents/Resources/AppIcon.icns"
-cp .build/arm64-apple-macosx/release/GrooveDock "$APP/Contents/MacOS/GrooveDock"
+cp .build/arm64-apple-macosx/release/ClickWheel "$APP/Contents/MacOS/ClickWheel"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>GrooveDock</string>
+<key>CFBundleExecutable</key><string>ClickWheel</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleIdentifier</key><string>local.groovedock.app</string>
-<key>CFBundleName</key><string>GrooveDock</string>
+<key>CFBundleIdentifier</key><string>local.clickwheel.app</string>
+<key>CFBundleName</key><string>ClickWheel</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.1.0</string>
 <key>CFBundleVersion</key><string>2</string>
-<key>NSAppleMusicUsageDescription</key><string>GrooveDock reads your Music.app playlists, play counts, and star ratings so you can sync them with your Classic iPod.</string>
-<key>NSAppleEventsUsageDescription</key><string>GrooveDock syncs star ratings and Click Wheel play counts with Music.app.</string>
+<key>NSAppleMusicUsageDescription</key><string>ClickWheel reads your Music.app playlists, play counts, and star ratings so you can sync them with your Classic iPod.</string>
+<key>NSAppleEventsUsageDescription</key><string>ClickWheel syncs star ratings and Click Wheel play counts with Music.app.</string>
 <key>CFBundleURLTypes</key>
 <array>
   <dict>
-    <key>CFBundleURLName</key><string>local.groovedock.url</string>
-    <key>CFBundleURLSchemes</key><array><string>groovedock</string></array>
+    <key>CFBundleURLName</key><string>local.clickwheel.url</string>
+    <key>CFBundleURLSchemes</key><array><string>clickwheel</string><string>groovedock</string></array>
   </dict>
 </array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

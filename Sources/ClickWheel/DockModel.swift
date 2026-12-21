@@ -248,8 +248,23 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var pendingClickWheelDeltas = [UInt32: IPodClickWheelDelta]()
 
     init() {
-        preset = Preset(rawValue: UserDefaults.standard.string(forKey: "preset") ?? "") ?? .ipod
-        output = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: "migratedFromGrooveDock") {
+            if let legacy = UserDefaults(suiteName: "local.groovedock.app") {
+                let keys = [
+                    "preset", "output", "notifications", "pushToIPod", "overwrite",
+                    "autoSoundCheck", "autoSyncPinnedOnConnect", "autoSyncMusicApp", "pinnedPlaylistsJSON"
+                ]
+                for key in keys where defaults.object(forKey: key) == nil {
+                    if let val = legacy.object(forKey: key) {
+                        defaults.set(val, forKey: key)
+                    }
+                }
+            }
+            defaults.set(true, forKey: "migratedFromGrooveDock")
+        }
+        preset = Preset(rawValue: defaults.string(forKey: "preset") ?? "") ?? .ipod
+        output = ClickWheelStorage.defaultMusicArchiveRoot(savedOutputPath: defaults.string(forKey: "output"))
         notifications = UserDefaults.standard.bool(forKey: "notifications")
         pushToIPod = UserDefaults.standard.object(forKey: "pushToIPod") == nil ? true : UserDefaults.standard.bool(forKey: "pushToIPod")
         overwrite = UserDefaults.standard.bool(forKey: "overwrite")
@@ -503,7 +518,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
         let alert = NSAlert()
         alert.messageText = "Initialize \(url.lastPathComponent) as a stock iPod?"
-        alert.informativeText = "No iPod_Control folder was found on '\(url.lastPathComponent)'. GrooveDock can create iPod_Control/Music, Notes, and a stock 4th-gen compatible iTunesDB."
+        alert.informativeText = "No iPod_Control folder was found on '\(url.lastPathComponent)'. ClickWheel can create iPod_Control/Music, Notes, and a stock 4th-gen compatible iTunesDB."
         alert.addButton(withTitle: "Initialize iPod")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
@@ -1554,7 +1569,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     private func performMusicAppPlaylistSync(_ mpl: MusicAppPlaylist, on vol: URL) async throws -> String {
         guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
-            throw NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: "FFmpeg and ffprobe are required."])
+            throw NSError(domain: "ClickWheel", code: 1, userInfo: [NSLocalizedDescriptionKey: "FFmpeg and ffprobe are required."])
         }
         let currentLib = try IPod.loadLibrary(from: vol)
         let existingPL = currentLib.playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(mpl.name) == .orderedSame }
@@ -1577,7 +1592,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             let needsCloud = plan.missingOffsets.contains { !mpl.tracks[$0].isLocalDRMFree }
             let gamdl = needsCloud ? Gamdl.discover() : nil
             if needsCloud && gamdl == nil {
-                throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Playlist '\(mpl.name)' contains Apple Music cloud tracks; install gamdl ('pipx install gamdl') to download them."])
+                throw NSError(domain: "ClickWheel", code: 2, userInfo: [NSLocalizedDescriptionKey: "Playlist '\(mpl.name)' contains Apple Music cloud tracks; install gamdl ('pipx install gamdl') to download them."])
             }
 
             var stagedItems = [(offset: Int, url: URL, info: MediaInfo)]()
@@ -1649,7 +1664,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
         let orderedTrackIDs = (0..<mpl.tracks.count).compactMap { resolvedByOffset[$0] }
         guard !orderedTrackIDs.isEmpty else {
-            throw NSError(domain: "GrooveDock", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not resolve playable tracks for playlist '\(mpl.name)'."])
+            throw NSError(domain: "ClickWheel", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not resolve playable tracks for playlist '\(mpl.name)'."])
         }
         let plID = try IPod.upsertPlaylist(name: mpl.name, trackIDs: orderedTrackIDs, on: vol)
         selectedPlaylistID = plID
@@ -1862,7 +1877,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
         let targets = tracks.filter { incompatibleTrackIDs.contains($0.id) }
         let wantSC = autoSoundCheck
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-fix-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("clickwheel-fix-\(UUID().uuidString)")
         running = true; stopping = false; message = ""
         Task {
             defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1992,7 +2007,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         let wantSC = autoSoundCheck
         running = true; stopping = false; message = ""
         Task {
-            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-ipod-\(UUID().uuidString)")
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("clickwheel-ipod-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: tempDir) }
             do {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -2090,7 +2105,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         let allowOverwrite = overwrite
         let wantSC = autoSoundCheck
         running = true; stopping = false; message = ""; infoBanner = "Preparing \(files.count) track\(files.count == 1 ? "" : "s") for \(vol.lastPathComponent)…"
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-ipod-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("clickwheel-ipod-\(UUID().uuidString)")
         Task {
             defer { try? FileManager.default.removeItem(at: tempDir) }
             do {
@@ -2345,7 +2360,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                         jobs[index].progress = nil
                         jobs[index].status = "Starting Gamdl…"
                         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-                        let stage = root.appendingPathComponent(".groovedock-gamdl-\(UUID().uuidString)")
+                        let stage = root.appendingPathComponent(".clickwheel-gamdl-\(UUID().uuidString)")
                         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
                         stagingDir = stage
                         let tracker = GamdlProgressTracker()
@@ -2365,12 +2380,12 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                         guard !stopping else { throw CancellationError() }
                         if downloaded.status != 0 {
                             gamdlAuthenticated = Gamdl.isAuthenticated()
-                            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: Gamdl.errorMessage(stdout: downloaded.stdout, stderr: downloaded.stderr)])
+                            throw NSError(domain: "ClickWheel", code: 2, userInfo: [NSLocalizedDescriptionKey: Gamdl.errorMessage(stdout: downloaded.stdout, stderr: downloaded.stderr)])
                         }
                         sources = Gamdl.downloadedFiles(in: stage)
                         discoveredM3Us = Gamdl.discoveredPlaylists(in: stage)
                         guard !sources.isEmpty else {
-                            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."])
+                            throw NSError(domain: "ClickWheel", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."])
                         }
                     }
 
@@ -2403,7 +2418,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                             jobs[index].progress = Double(offset + 1) / Double(sources.count)
                             continue
                         }
-                        let staging = target.deletingLastPathComponent().appendingPathComponent(".groovedock-\(UUID().uuidString).m4a"); temporary = staging
+                        let staging = target.deletingLastPathComponent().appendingPathComponent(".clickwheel-\(UUID().uuidString).m4a"); temporary = staging
                         jobs[index].state = "Converting"
                         jobs[index].progress = Double(offset) / Double(sources.count)
                         jobs[index].status = sources.count > 1 ? "Converting \(offset + 1) of \(sources.count) · \(target.lastPathComponent)" : "Converting \(target.lastPathComponent)"
@@ -2541,7 +2556,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             }
             runner = nil; running = false
             if notifications && !stopping {
-                let content = UNMutableNotificationContent(); content.title = "GrooveDock queue finished"
+                let content = UNMutableNotificationContent(); content.title = "ClickWheel queue finished"
                 content.body = "\(jobs.filter { $0.state == "Completed" }.count) completed · \(jobs.filter { $0.state == "Failed" }.count) failed"
                 try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
             }
@@ -2549,7 +2564,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     }
 
     private func failure(_ text: String) -> NSError {
-        NSError(domain: "GrooveDock", code: 1, userInfo: [NSLocalizedDescriptionKey: text.isEmpty ? "The audio tool exited unsuccessfully. Check that the input is readable, unprotected audio." : text + "\nUse a readable DRM-free source file; GrooveDock cannot unlock protected audio."])
+        NSError(domain: "ClickWheel", code: 1, userInfo: [NSLocalizedDescriptionKey: text.isEmpty ? "The audio tool exited unsuccessfully. Check that the input is readable, unprotected audio." : text + "\nUse a readable DRM-free source file; ClickWheel cannot unlock protected audio."])
     }
 
     func enableNotifications() {

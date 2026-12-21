@@ -142,15 +142,49 @@ struct MusicDeviceLedger: Codable, Equatable, Sendable {
     }
 }
 
+enum ClickWheelStorage {
+    static func appSupportDirectory(baseAppSupport: URL? = nil) -> URL {
+        let base = baseAppSupport
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("ClickWheel", isDirectory: true)
+    }
+
+    static func migrateLegacyFileIfNeeded(named filename: String, baseAppSupport: URL? = nil) -> URL {
+        let fm = FileManager.default
+        let base = baseAppSupport
+            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let targetDir = base.appendingPathComponent("ClickWheel", isDirectory: true)
+        let target = targetDir.appendingPathComponent(filename)
+        let legacy = base.appendingPathComponent("GrooveDock", isDirectory: true).appendingPathComponent(filename)
+        if !fm.fileExists(atPath: target.path), fm.fileExists(atPath: legacy.path) {
+            try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            try? fm.copyItem(at: legacy, to: target)
+        }
+        return target
+    }
+
+    static func defaultMusicArchiveRoot(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        savedOutputPath: String? = UserDefaults.standard.string(forKey: "output")
+    ) -> URL {
+        if let saved = savedOutputPath, !saved.isEmpty {
+            return URL(fileURLWithPath: saved)
+        }
+        let legacy = home.appendingPathComponent("Music/GrooveDock")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return home.appendingPathComponent("Music/ClickWheel")
+    }
+}
+
 struct MusicSyncLedger: Codable, Equatable, Sendable {
     var devices: [String: MusicDeviceLedger] = [:]
 
     static func defaultLedgerFileURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("GrooveDock", isDirectory: true)
-            .appendingPathComponent("music-sync-ledger.json")
+        ClickWheelStorage.migrateLegacyFileIfNeeded(named: "music-sync-ledger.json")
     }
 
     static func load(from fileURL: URL = defaultLedgerFileURL()) -> MusicSyncLedger {
@@ -433,10 +467,10 @@ enum MusicAppBridge {
         } catch let err as NSError {
             if err.domain == NSCocoaErrorDomain && (err.code == 4097 || err.code == 4099) {
                 throw NSError(
-                    domain: "GrooveDock",
+                    domain: "ClickWheel",
                     code: 5,
                     userInfo: [
-                        NSLocalizedDescriptionKey: "Music.app library access was blocked by macOS Privacy. Allow GrooveDock in System Settings → Privacy & Security → Media & Apple Music, then click Reload."
+                        NSLocalizedDescriptionKey: "Music.app library access was blocked by macOS Privacy. Allow ClickWheel in System Settings → Privacy & Security → Media & Apple Music, then click Reload."
                     ]
                 )
             }
@@ -1009,7 +1043,7 @@ enum MusicAppBridge {
         return report
     }
 
-    // MARK: - Auto-Add Newly Downloaded GrooveDock Files Straight Into Music.app
+    // MARK: - Auto-Add Newly Downloaded ClickWheel Files Straight Into Music.app
 
     @discardableResult
     static func importFilesIntoMusicApp(_ entries: [(url: URL, info: MediaInfo)]) throws -> [String] {
@@ -1060,7 +1094,7 @@ enum MusicAppBridge {
 
     static func pullRatingsFromMusicApp(to volumeURL: URL) throws -> Int {
         let info = IPod.deviceInfo(for: volumeURL)
-        let defaultArchive = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock")
+        let defaultArchive = ClickWheelStorage.defaultMusicArchiveRoot()
         let report = try synchronizeWithMusicApp(on: volumeURL, macArchiveRoot: defaultArchive, serialNumber: info.serialNumber)
         return report.ipodTracksUpdated
     }
@@ -1068,7 +1102,7 @@ enum MusicAppBridge {
     static func pushIPodRatingsAndPlaysToMusicApp(ipodTracks: [IPodTrack]) throws -> (ratingsUpdated: Int, playsUpdated: Int) {
         if let vol = IPod.connectedVolumes().first {
             let info = IPod.deviceInfo(for: vol)
-            let defaultArchive = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock")
+            let defaultArchive = ClickWheelStorage.defaultMusicArchiveRoot()
             let report = try synchronizeWithMusicApp(on: vol, macArchiveRoot: defaultArchive, serialNumber: info.serialNumber)
             return (report.musicRatingsUpdated, report.musicPlaysAdded)
         }
@@ -1271,11 +1305,11 @@ enum MusicAppBridge {
     private static func runAppleScript(_ source: String) throws -> String {
         var errDict: NSDictionary?
         guard let script = NSAppleScript(source: source) else {
-            throw NSError(domain: "GrooveDock", code: 5, userInfo: [NSLocalizedDescriptionKey: "Could not initialize AppleScript for Music.app."])
+            throw NSError(domain: "ClickWheel", code: 5, userInfo: [NSLocalizedDescriptionKey: "Could not initialize AppleScript for Music.app."])
         }
         let desc = script.executeAndReturnError(&errDict)
         if let errDict, let msg = errDict[NSAppleScript.errorMessage] as? String {
-            throw NSError(domain: "GrooveDock", code: 5, userInfo: [NSLocalizedDescriptionKey: "Music.app Automation error: \(msg)"])
+            throw NSError(domain: "ClickWheel", code: 5, userInfo: [NSLocalizedDescriptionKey: "Music.app Automation error: \(msg)"])
         }
         return desc.stringValue ?? ""
     }

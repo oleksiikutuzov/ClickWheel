@@ -1,32 +1,32 @@
 # AGENTS.md
 
-Guidance for AI agents and contributors working on **GrooveDock**.
+Guidance for AI agents and contributors working on **ClickWheel** *(formerly GrooveDock)*.
 
 ## Overview
 
-GrooveDock is a **vibecoded** (built conversationally with AI agents) native SwiftUI macOS 14+ Classic iPod Manager & audio downloader/converter for Apple Silicon (`dist/GrooveDock.app`). It targets stock-firmware Click Wheel iPods (up to 5.5G, including the 4th-gen monochrome `M9282`) with zero external Swift dependencies, direct binary `iTunesDB` manipulation, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion.
+ClickWheel is a **vibecoded** (built conversationally with AI agents) native SwiftUI macOS 14+ Classic iPod Manager & audio downloader/converter for Apple Silicon (`dist/ClickWheel.app`). It targets stock-firmware Click Wheel iPods (up to 5.5G, including the 4th-gen monochrome `M9282`) with zero external Swift dependencies, direct binary `iTunesDB` manipulation, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion—designed with future support in mind for custom firmwares and Sprout Pi.
 
 Design principles:
 - Keep features focused and uncluttered—no bloated preference panes, no extra menu bar icon clutter, consistent card widths in Overview, and breathable button spacing.
 - Keep the Transfer Queue persistent across app restarts and accessible from the CLI/MCP.
-- Store high-quality local DRM-free audio copies on the Mac (`~/Music/GrooveDock/`) so newer DAC hardware (such as Sprout Pi / `CS43131`) benefits from lossless/hi-res archives while stock 4G/5G iPods receive 16-bit / 44.1 kHz stereo ALAC.
+- Store high-quality local DRM-free audio copies on the Mac (`~/Music/ClickWheel/`, or `~/Music/GrooveDock/` if upgrading from GrooveDock) so newer DAC hardware (such as Sprout Pi / `CS43131`) benefits from lossless/hi-res archives while stock 4G/5G iPods receive 16-bit / 44.1 kHz stereo ALAC.
 
 ## Repository Layout
 
-- `Package.swift` — SwiftPM executable manifest (`macOS 14+`, target `GrooveDock`).
-- `Sources/GrooveDock/App.swift` — SwiftUI interface (`NavigationSplitView`, toolbar, Liquid Glass helpers, Rich Now Playing bar + Lyrics popover, Tag Editor & Crate Digger sheets, top determinate progress banner, and 5 sections: Overview + Listening Stats, Music Library [Songs / Album Grid / 3-Pane Column Browser], Playlists [iPod + `Music.app`], Add & Download [Apple Music Search + On-Device AI DJ + Transfer Queue], Notes + Pocket Lyrics).
-- `Sources/GrooveDock/DockModel.swift` — `@MainActor final class DockModel: ObservableObject` holding UI state, `AVFoundation` embedded artwork/lyrics cache, `AVAudioPlayer` / `AVPlayer` seekable playback, Apple Music catalog search state, mount/unmount observers, `SyncCancelToken`, and background task orchestration.
-- `Sources/GrooveDock/IPod.swift` — Pure-`Foundation` stock iPod manager: `SysInfo` parser, binary `iTunesDB` reader/writer (`mhbd`, `mhsd`, `mhlt`, `mhit`, `mhod`, `mhlp`, `mhyp`, `mhip`, `mhla`, `mhia`), `Play Counts` & `OTGPlaylistInfo` merging, on-device metadata/rating/Sound Check/audiobook patching, playlist upsert, orphan/missing/album-link repair, 4G compatibility checks, listening stats, snapshots, track extraction, and `/Notes` + paginated Pocket Lyrics CRUD.
-- `Sources/GrooveDock/Gamdl.swift` — Pure-`Foundation` wrapper around `gamdl` (`rip` execution, Rich progress parser, Apple Music/iTunes catalog search, `.m3u`/`.m3u8` playlist parser, URL validation, `apple-auth.json` check, and `.command` Terminal launcher for `gamdl auth`).
-- `Sources/GrooveDock/Converter.swift` — Pure-`Foundation` `ffmpeg` / `ffprobe` discovery, stream probing, `ebur128` / `iTunNORM` / ReplayGain Sound Check loudness calculation, transcoding (`ipod` 16-bit/44.1 kHz stereo ALAC, `alac`, `aac`), and collision-safe output naming.
-- `Sources/GrooveDock/AgentBridge.swift` — Pure-`Foundation` headless CLI (`status`, `library`, `playlist`, `search`, `download`, `queue`, `sync-music`), JSON-RPC 2.0 MCP `stdio` server (`--mcp`, exposing `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, `enqueue_in_app`, `sync_music_library`), and `groovedock://` deep-link parser/builder.
-- `Sources/GrooveDock/MusicAppBridge.swift` — macOS `iTunesLibrary` (`Music.app`) reader, lossless two-way bridge (`music-sync-ledger.json`), `LocalArchiveIndex` (NFC-normalized matching against `~/Music/GrooveDock/`), incremental playlist sync planner, `MusicBridgeProgress` reporting, cooperative cancellation, `NSAppleScript` batch import/mutation/playlist mirroring, pinned playlists model, and `IOKit` USB charging/power telemetry.
-- `Sources/GrooveDock/IntelligenceBridge.swift` — On-device Apple Intelligence (`FoundationModels` `LanguageModelSession`, guarded by `#if canImport(FoundationModels)`) for taste-aware music discovery grounded against Apple Music, iPod Crate Digger playlist curation, 4G monochrome Liner Notes generation, and `AppIntents` (`AppShortcutsProvider`).
-- `scripts/groovedock` — Convenience CLI wrapper forwarding to `dist/GrooveDock.app/Contents/MacOS/GrooveDock`.
+- `Package.swift` — SwiftPM executable manifest (`macOS 14+`, target `ClickWheel`).
+- `Sources/ClickWheel/App.swift` — SwiftUI interface (`NavigationSplitView`, toolbar, Liquid Glass helpers, Rich Now Playing bar + Lyrics popover, Tag Editor & Crate Digger sheets, top determinate progress banner, and 5 sections: Overview + Listening Stats, Music Library [Songs / Album Grid / 3-Pane Column Browser], Playlists [iPod + `Music.app`], Add & Download [Apple Music Search + On-Device AI DJ + Transfer Queue], Notes + Pocket Lyrics).
+- `Sources/ClickWheel/DockModel.swift` — `@MainActor final class DockModel: ObservableObject` holding UI state, legacy `UserDefaults` migration (`local.groovedock.app` → `local.clickwheel.app`), `AVFoundation` embedded artwork/lyrics cache, `AVAudioPlayer` / `AVPlayer` seekable playback, Apple Music catalog search state, mount/unmount observers, `SyncCancelToken`, and background task orchestration.
+- `Sources/ClickWheel/IPod.swift` — Pure-`Foundation` stock iPod manager: `SysInfo` parser, binary `iTunesDB` reader/writer (`mhbd`, `mhsd`, `mhlt`, `mhit`, `mhod`, `mhlp`, `mhyp`, `mhip`, `mhla`, `mhia`), `Play Counts` & `OTGPlaylistInfo` merging, on-device metadata/rating/Sound Check/audiobook patching, playlist upsert, orphan/missing/album-link repair, 4G compatibility checks, listening stats, snapshots (`iTunesDB.clickwheel.bak` + legacy `iTunesDB.groovedock.bak`), track extraction, and `/Notes` + paginated Pocket Lyrics CRUD.
+- `Sources/ClickWheel/Gamdl.swift` — Pure-`Foundation` wrapper around `gamdl` (`rip` execution, Rich progress parser, Apple Music/iTunes catalog search, `.m3u`/`.m3u8` playlist parser, URL validation, `apple-auth.json` check, and `.command` Terminal launcher for `gamdl auth`).
+- `Sources/ClickWheel/Converter.swift` — Pure-`Foundation` `ffmpeg` / `ffprobe` discovery, stream probing, `ebur128` / `iTunNORM` / ReplayGain Sound Check loudness calculation, transcoding (`ipod` 16-bit/44.1 kHz stereo ALAC, `alac`, `aac`), and collision-safe output naming.
+- `Sources/ClickWheel/AgentBridge.swift` — Pure-`Foundation` headless CLI (`status`, `library`, `playlist`, `search`, `download`, `queue`, `sync-music`), JSON-RPC 2.0 MCP `stdio` server (`--mcp`, exposing `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, `enqueue_in_app`, `sync_music_library`), and `clickwheel://` (plus legacy `groovedock://`) deep-link parser/builder.
+- `Sources/ClickWheel/MusicAppBridge.swift` — `ClickWheelStorage` legacy migration helper, macOS `iTunesLibrary` (`Music.app`) reader, lossless two-way bridge (`music-sync-ledger.json`), `LocalArchiveIndex` (NFC-normalized matching against the local archive), `ensurePermanentMacAudioFile`, incremental playlist sync planner, `MusicBridgeProgress` reporting, cooperative cancellation, `NSAppleScript` batch import/mutation/playlist mirroring, pinned playlists model, and `IOKit` USB charging/power telemetry.
+- `Sources/ClickWheel/IntelligenceBridge.swift` — On-device Apple Intelligence (`FoundationModels` `LanguageModelSession`, guarded by `#if canImport(FoundationModels)`) for taste-aware music discovery grounded against Apple Music, iPod Crate Digger playlist curation, 4G monochrome Liner Notes generation, and `AppIntents` (`AppShortcutsProvider`).
+- `scripts/clickwheel` — Convenience CLI wrapper forwarding to `dist/ClickWheel.app/Contents/MacOS/ClickWheel`.
 - `scripts/icon.swift` — In-process CoreGraphics/AppKit generator producing the Liquid Glass `AppIcon.icns` without relying on `iconutil`.
-- `scripts/build.sh` — Builds release binary, generates `AppIcon.icns`, assembles `dist/GrooveDock.app` (with `NSAppleMusicUsageDescription` and `NSAppleEventsUsageDescription`), and applies an ad-hoc signature.
+- `scripts/build.sh` — Builds release binary, generates `AppIcon.icns`, assembles `dist/ClickWheel.app` (with `NSAppleMusicUsageDescription` and `NSAppleEventsUsageDescription`), and applies an ad-hoc signature.
 - `scripts/test.sh` — Compiles and runs `ConverterTests.swift` standalone with `swiftc` against `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, and `IntelligenceBridge.swift`.
-- `Tests/GrooveDockTests/ConverterTests.swift` — End-to-end test harness (uses custom lightweight `XCTAssertTrue`/`XCTAssertEqual` helpers—no `XCTAssertNotNil`).
+- `Tests/ClickWheelTests/ConverterTests.swift` — End-to-end test harness (uses custom lightweight `XCTAssertTrue`/`XCTAssertEqual` helpers—no `XCTAssertNotNil`).
 - `.github/workflows/ci.yml` — Quota-safe macOS arm64 test, build, artifact, and tag-release workflow.
 
 ## Build & Verification
@@ -38,27 +38,27 @@ Always run both scripts after modifying code or icon assets:
 ./scripts/build.sh
 ```
 
-- `scripts/build.sh` outputs `dist/GrooveDock.app`. Quit (`⌘Q`) any running instance and reopen it to pick up a new build.
+- `scripts/build.sh` outputs `dist/ClickWheel.app`. Quit (`⌘Q`) any running instance and reopen it to pick up a new build.
 - If SwiftPM or `swiftc` complains about stale precompiled `.pcm` module paths, clean `.build/module-cache` and run `swift package clean`.
 
-## Storage Paths, `/Applications` & macOS Permissions (TCC)
+## Storage Paths, Legacy Migration, `/Applications` & TCC
 
 | Location | Contents |
 | --- | --- |
 | `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB` | Main iPod track & playlist database |
-| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB.groovedock.bak` | Initial automatic backup |
+| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB.clickwheel.bak` | Initial automatic backup (legacy `iTunesDB.groovedock.bak` also recognized) |
 | `/Volumes/<iPod>/iPod_Control/iTunes/Backups/*.bak` | Manual/timestamped `iTunesDB` snapshots |
 | `/Volumes/<iPod>/iPod_Control/iTunes/Play Counts`, `OTGPlaylistInfo` | Pending Click Wheel plays/skips/ratings & On-The-Go playlists |
 | `/Volumes/<iPod>/iPod_Control/Music/F00..F49/` | Audio files stored on the iPod |
 | `/Volumes/<iPod>/Notes/*.txt` | Plain-text notes & Pocket Lyrics (4 KB 4G firmware limit) |
-| `~/Library/Application Support/GrooveDock/music-sync-ledger.json` | Per-device `Music.app` sync baseline (`sn:<SERIAL>`) |
-| `~/Library/Application Support/GrooveDock/transfer-queue.json` | Persistent download/transfer queue (shared with CLI/MCP) |
-| `~/Library/Preferences/local.groovedock.app.plist` | `UserDefaults` (output folder, presets, auto-sync toggles, pinned playlists) |
-| `~/Music/GrooveDock/` | Permanent local DRM-free audio archive (`<Artist>/<Album>/...`) |
+| `~/Library/Application Support/ClickWheel/music-sync-ledger.json` | Per-device `Music.app` sync baseline (`sn:<SERIAL>`, auto-migrated from `GrooveDock/`) |
+| `~/Library/Application Support/ClickWheel/transfer-queue.json` | Persistent download/transfer queue (shared with CLI/MCP, auto-migrated) |
+| `~/Library/Preferences/local.clickwheel.app.plist` | `UserDefaults` (auto-migrated once from `local.groovedock.app`) |
+| `~/Music/ClickWheel/` | Default local DRM-free audio archive (`~/Music/GrooveDock/` preserved if it already exists) |
 | `~/.gamdl/apple-auth.json` | External `gamdl` auth cookies (never bundled) |
 | `~/Music/Music/Music Library.musiclibrary` | Apple's `Music.app` library database |
 
-- **Moving to `/Applications` is safe:** All app state lives outside the `.app` bundle. Update MCP client paths to `/Applications/GrooveDock.app/Contents/MacOS/GrooveDock` if moved (`scripts/groovedock` still targets `dist/GrooveDock.app`).
+- **Moving to `/Applications` is safe:** All app state lives outside the `.app` bundle. Update MCP client paths to `/Applications/ClickWheel.app/Contents/MacOS/ClickWheel` if moved (`scripts/clickwheel` still targets `dist/ClickWheel.app`).
 - **Ad-hoc signing & TCC:** `scripts/build.sh` ad-hoc signs the bundle (`TeamIdentifier=not set`), so each rebuild changes the CDHash and can re-trigger macOS prompts for **Media & Apple Music**, **Automation → Music**, and **Removable Volumes**. Keep `NSAppleMusicUsageDescription` and `NSAppleEventsUsageDescription` in `scripts/build.sh`'s generated `Info.plist`.
 
 ## Stock iPod & `iTunesDB` Invariants
@@ -76,17 +76,17 @@ Never modify a real mounted `/Volumes/...` iPod directly from shell commands unl
 ## Apple Music (`Music.app`) Lossless Bridge Invariants
 
 1. **"iPhone Offline Download" Model:**
-   - Track on iPod, missing from `Music.app` → stage a lossless copy in `~/Music/GrooveDock/` and import into `Music.app` with its plays, skips, `Last Played`, rating, and 5★ `favorited` state.
+   - Track on iPod, missing from `Music.app` → stage a lossless copy in the local archive (`ClickWheelStorage.defaultMusicArchiveRoot()`) and import into `Music.app` with its plays, skips, `Last Played`, rating, and 5★ `favorited` state.
    - Previously synced track deleted from `Music.app` → remove its offline copy from the iPod. **Always keep the empty-library safety guard** so signing out of `Music.app` never wipes an iPod.
-   - Track deleted from iPod inside GrooveDock → keep the track in `Music.app` and purge its ledger baseline.
+   - Track deleted from iPod inside ClickWheel → keep the track in `Music.app` and purge its ledger baseline.
 2. **Additive Click Wheel Plays & Skips:** Track per-device baselines in `music-sync-ledger.json` (`sn:<SERIAL>`). Add Click Wheel deltas onto `Music.app` totals instead of overwriting with `max`; keep the newer `Last Played` timestamp; sync 1–5★ ratings two-way; 5★ marks `favorited = true` in `Music.app`.
-3. **Unicode (NFC) & DRM Hygiene:** Always normalize dedup and local-archive keys with `.precomposedStringWithCanonicalMapping` (NFC) so macOS NFD filenames (e.g., Ukrainian/Cyrillic `й`, `ї`) match `ITLibrary` and `iTunesDB`. Skip `.m4p`/`.movpkg` DRM files and cross-check `~/Music/GrooveDock/` (`LocalArchiveIndex`) so local copies are reused instead of re-downloaded via `gamdl`.
+3. **Unicode (NFC), Archive Reuse & DRM Hygiene:** Always normalize dedup and local-archive keys with `.precomposedStringWithCanonicalMapping` (NFC) so macOS NFD filenames (e.g., Ukrainian/Cyrillic `й`, `ї`) match `ITLibrary` and `iTunesDB`. Skip `.m4p`/`.movpkg` DRM files and cross-check `LocalArchiveIndex` (including `%02d-%02d `, `%d-%02d `, `%02d `, and bare title) before downloading via `gamdl` or copying off the iPod.
 4. **AppleScript Batching, Timeouts & Progress:** Batch imports in chunks of `5` and mutations in chunks of `30`; wrap `tell application "Music"` bodies in `with timeout of 600 seconds` to prevent `-1712` timeouts; emit structured determinate progress (`MusicBridgeProgress`) during USB copy staging **and** AppleScript batches; support cooperative cancellation (`SyncCancelToken` via `NSLock`); and persist partial ledger baselines on cancel or error.
 
 ## Toolchain, CI & UI Rules
 
 1. **No UI Frameworks in Standalone-Tested Modules:** `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, and `IntelligenceBridge.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
-2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack `SwiftUIMacros`. Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`. Keep `@main` on `GrooveDockEntry` with a **synchronous** `@MainActor static func main()`—never call `GrooveDockApp.main()` inside an `async main()` / `MainActor.run`.
+2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack `SwiftUIMacros`. Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`. Keep `@main` on `ClickWheelEntry` with a **synchronous** `@MainActor static func main()`—never call `ClickWheelApp.main()` inside an `async main()` / `MainActor.run`.
 3. **Compiler & OS Guards:**
    - Target `.macOS(.v14)` in `Package.swift`.
    - Guard native Liquid Glass (`Glass.regular`, `.glassEffect(...)`, `GlassEffectContainer`, `.buttonStyle(.glass)`, `.buttonStyle(.glassProminent)`) behind `#if compiler(>=6.2)` and `#available(macOS 26.0, *)`.
@@ -100,14 +100,6 @@ Never modify a real mounted `/Volumes/...` iPod directly from shell commands unl
 
 ## External CLI Wrappers (`gamdl` & `ffmpeg`)
 
-- Resolve `ffmpeg`, `ffprobe`, and `gamdl` dynamically across `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, pipx venvs, and `PATH`; never bundle external binaries or credentials inside `GrooveDock.app`.
+- Resolve `ffmpeg`, `ffprobe`, and `gamdl` dynamically across `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, pipx venvs, and `PATH`; never bundle external binaries or credentials inside `ClickWheel.app`.
 - When spawning `gamdl` over pipes, set `standardInput = FileHandle.nullDevice` so interactive prompts fail immediately instead of hanging, while passing `FORCE_COLOR=1`, `TERM=xterm-256color`, `COLUMNS=240`, and `PYTHONUNBUFFERED=1` so Rich emits live download progress percentages.
 - Interactive `gamdl auth` requires a real TTY and must be launched in Terminal via an executable `.command` helper script.
-
-## Known Issues & Backlog
-
-1. **Duplicate archive files (3.08 GiB observed):** `ensurePermanentMacAudioFile` (`MusicAppBridge.swift`) checks `1-02 Title.m4a` and `02 Title.m4a`, not zero-padded `01-02 Title.m4a` (`%02d-%02d `) written by `gamdl`/`Conversion.destination`.
-2. **Batch Tag Editor wipes flags:** On mixed multi-select, Compilation/Audiobook toggles default to `false` and overwrite every selected track (`DockModel.swift`).
-3. **Narrow-window (`minWidth: 980`) overflow:** `RichNowPlayingBar`, `AlbumDetailView` action row, `StatBadge` rows, and `TransferQueuePane` toggle bar clip in narrower detail panes (`App.swift`).
-4. **Missing guards & polish:** `repairIPodDatabase`/`auditAudioCompatibility` do not store `self.runner` (Stop cannot kill active `ffprobe`); playlist/note deletes lack confirmation; switching notes silently discards unsaved edits; icon-only buttons lack `.accessibilityLabel`.
-5. **Stale `/Applications/GrooveDock.app`:** Replace any older v1.0.0 copy with the newly built `dist/GrooveDock.app` (v1.1.0+).

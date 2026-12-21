@@ -2179,7 +2179,7 @@ private struct AIDiscoveryView: View {
                 ContentUnavailableView(
                     "On-Device AI Music Curator",
                     systemImage: "sparkles",
-                    description: Text("Describe what you're in the mood for above. GrooveDock reads your Click Wheel listening stats locally, verifies real releases on Apple Music, and can download & copy them straight onto your iPod.")
+                    description: Text("Describe what you're in the mood for above. ClickWheel reads your Click Wheel listening stats locally, verifies real releases on Apple Music, and can download & copy them straight onto your iPod.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -2701,7 +2701,7 @@ private struct NoIPodView: View {
     }
 }
 
-struct GrooveDockApp: App {
+struct ClickWheelApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
             .defaultSize(width: 1100, height: 740)
@@ -2709,7 +2709,7 @@ struct GrooveDockApp: App {
     }
 }
 
-@main enum GrooveDockEntry {
+@main enum ClickWheelEntry {
     @MainActor static func main() {
         let args = CommandLine.arguments
         if AgentBridge.shouldRunHeadless(arguments: args) {
@@ -2721,6 +2721,6 @@ struct GrooveDockApp: App {
             }
             dispatchMain()
         }
-        GrooveDockApp.main()
+        ClickWheelApp.main()
     }
 }

@@ -20,11 +20,7 @@ enum TransferQueueStore {
     static let inFlightStates: Set<String> = ["Downloading", "Inspecting", "Converting", "Syncing iPod"]
 
     static func defaultQueueFileURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport
-            .appendingPathComponent("GrooveDock", isDirectory: true)
-            .appendingPathComponent("transfer-queue.json")
+        ClickWheelStorage.migrateLegacyFileIfNeeded(named: "transfer-queue.json")
     }
 
     static func save(_ jobs: [Job], to fileURL: URL = defaultQueueFileURL()) {
@@ -61,14 +57,14 @@ enum TransferQueueStore {
     }
 }
 
-enum GrooveDockDeepLink: Equatable, Sendable {
+enum ClickWheelDeepLink: Equatable, Sendable {
     case enqueue(urls: [URL], queries: [String], entity: CatalogEntity, playlistName: String?, autostart: Bool)
     case search(query: String, entity: CatalogEntity)
     case startQueue
 }
 
 enum AgentBridge {
-    static let queueChangedNotification = Notification.Name("local.groovedock.queueDidChange")
+    static let queueChangedNotification = Notification.Name("local.clickwheel.queueDidChange")
     static let cliCommands: Set<String> = [
         "status", "library", "playlist", "search", "download", "queue", "enqueue", "sync-music", "mcp", "--mcp", "--cli", "--help", "-h", "help"
     ]
@@ -78,10 +74,11 @@ enum AgentBridge {
         return cliCommands.contains(first.lowercased())
     }
 
-    // MARK: - Deep Link URL Scheme (groovedock://)
+    // MARK: - Deep Link URL Scheme (clickwheel://, legacy groovedock://)
 
-    static func parseDeepLink(_ url: URL) -> GrooveDockDeepLink? {
-        guard url.scheme?.lowercased() == "groovedock",
+    static func parseDeepLink(_ url: URL) -> ClickWheelDeepLink? {
+        let scheme = url.scheme?.lowercased()
+        guard (scheme == "clickwheel" || scheme == "groovedock"),
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
@@ -152,7 +149,7 @@ enum AgentBridge {
     ) -> URL? {
         guard !urls.isEmpty || !queries.isEmpty else { return nil }
         var comps = URLComponents()
-        comps.scheme = "groovedock"
+        comps.scheme = "clickwheel"
         comps.host = "enqueue"
         var qItems = [URLQueryItem]()
         for u in urls { qItems.append(URLQueryItem(name: "url", value: u.absoluteString)) }
@@ -429,7 +426,7 @@ enum AgentBridge {
             throw agentError("FFmpeg and ffprobe are required. Install FFmpeg with Homebrew.")
         }
 
-        let targetRoot = outputRoot ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock")
+        let targetRoot = outputRoot ?? ClickWheelStorage.defaultMusicArchiveRoot()
         try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
 
         let targetIPod: URL?
@@ -487,7 +484,7 @@ enum AgentBridge {
             }
             for remoteURL in remoteURLs {
                 onProgress("Downloading \(remoteURL.absoluteString)…")
-                let stage = targetRoot.appendingPathComponent(".groovedock-agent-\(UUID().uuidString)")
+                let stage = targetRoot.appendingPathComponent(".clickwheel-agent-\(UUID().uuidString)")
                 try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
                 stagingDirs.append(stage)
                 let tracker = GamdlProgressTracker()
@@ -602,7 +599,7 @@ enum AgentBridge {
         try proc.run()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            throw agentError("Failed to open GrooveDock URL scheme (\(deepLinkURL.absoluteString)). Rebuild GrooveDock.app first.")
+            throw agentError("Failed to open ClickWheel URL scheme (\(deepLinkURL.absoluteString)). Rebuild ClickWheel.app first.")
         }
     }
 
@@ -695,7 +692,7 @@ enum AgentBridge {
             )
         }
 
-        if autostartInApp, let startLink = URL(string: "groovedock://start") {
+        if autostartInApp, let startLink = URL(string: "clickwheel://start") {
             try openDeepLinkInApp(startLink)
         }
 
@@ -715,8 +712,7 @@ enum AgentBridge {
         }
         let cwSync = try IPod.syncPlayCountsAndOTGDetailed(on: vol)
         let devInfo = IPod.deviceInfo(for: vol)
-        let archive = outputRoot
-            ?? URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
+        let archive = outputRoot ?? ClickWheelStorage.defaultMusicArchiveRoot()
         let report = try MusicAppBridge.synchronizeWithMusicApp(
             on: vol,
             macArchiveRoot: archive,
@@ -777,7 +773,7 @@ enum AgentBridge {
                 _ = consumeFlag("--replace", in: &args)
                 let pos = positional(in: args)
                 guard let name = pos.first else {
-                    throw agentError("Usage: groovedock playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]")
+                    throw agentError("Usage: clickwheel playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]")
                 }
                 let mode = isDelete ? "delete" : (isAppend ? "append" : "replace")
                 printJSON(try createOrUpdatePlaylistPayload(
@@ -794,7 +790,7 @@ enum AgentBridge {
                 let entity: CatalogEntity = typeStr == "song" ? .song : .album
                 let limit = flagValue("--limit", in: &args).flatMap(Int.init) ?? 10
                 let query = positional(in: args).joined(separator: " ")
-                guard !query.isEmpty else { throw agentError("Usage: groovedock search <query> [--type album|song] [--limit 10]") }
+                guard !query.isEmpty else { throw agentError("Usage: clickwheel search <query> [--type album|song] [--limit 10]") }
                 printJSON(try await searchPayload(query: query, entity: entity, limit: limit))
 
             case "download":
@@ -823,7 +819,7 @@ enum AgentBridge {
                     overwrite: overwrite,
                     syncMusicApp: !noMusicApp
                 ) { msg in
-                    if !quiet { FileHandle.standardError.write(Data(("[GrooveDock] " + msg + "\n").utf8)) }
+                    if !quiet { FileHandle.standardError.write(Data(("[ClickWheel] " + msg + "\n").utf8)) }
                 }
                 printJSON(result)
 
@@ -957,7 +953,7 @@ enum AgentBridge {
             ],
             [
                 "name": "enqueue_in_app",
-                "description": "Add Apple Music URLs, natural search queries, or local files to GrooveDock's persistent Transfer Queue on disk (works even when GrooveDock.app is closed, and live-updates GrooveDock.app if open). Pass empty items to inspect the current queue.",
+                "description": "Add Apple Music URLs, natural search queries, or local files to ClickWheel's persistent Transfer Queue on disk (works even when ClickWheel.app is closed, and live-updates ClickWheel.app if open). Pass empty items to inspect the current queue.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -968,7 +964,7 @@ enum AgentBridge {
                         ],
                         "type": ["type": "string", "enum": ["album", "song"], "description": "Catalog entity type when resolving search queries (default: album)."],
                         "playlist_name": ["type": "string", "description": "Optional iPod playlist name to assign when the queued items are pushed."],
-                        "autostart": ["type": "boolean", "description": "Open GrooveDock.app and start processing the queue immediately (default: false — quietly saves to queue for later)."]
+                        "autostart": ["type": "boolean", "description": "Open ClickWheel.app and start processing the queue immediately (default: false — quietly saves to queue for later)."]
                     ]
                 ]
             ],
@@ -1005,7 +1001,7 @@ enum AgentBridge {
                 "result": [
                     "protocolVersion": clientVersion,
                     "capabilities": ["tools": [String: Any]()],
-                    "serverInfo": ["name": "groovedock", "version": "1.1.0"]
+                    "serverInfo": ["name": "clickwheel", "version": "1.1.0"]
                 ]
             ]
 
@@ -1219,22 +1215,22 @@ enum AgentBridge {
 
     private static func printUsage() {
         let text = """
-        GrooveDock Agent & CLI Connector
+        ClickWheel Agent & CLI Connector
 
         Usage:
-          groovedock status [--volume <path>]
-          groovedock library [<query>] [--limit <n>] [--volume <path>]
-          groovedock playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]
-          groovedock search <query> [--type album|song] [--limit <n>]
-          groovedock download <url-or-query>... [--type album|song] [--preset ipod|alac|aac] [--playlist <name>] [--no-push] [--no-soundcheck] [--overwrite]
-          groovedock queue [<url-or-query>...] [--type album|song] [--playlist <name>] [--autostart] [--list] [--clear]
-          groovedock sync-music [--volume <path>]
-          groovedock mcp
+          clickwheel status [--volume <path>]
+          clickwheel library [<query>] [--limit <n>] [--volume <path>]
+          clickwheel playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]
+          clickwheel search <query> [--type album|song] [--limit <n>]
+          clickwheel download <url-or-query>... [--type album|song] [--preset ipod|alac|aac] [--playlist <name>] [--no-push] [--no-soundcheck] [--overwrite]
+          clickwheel queue [<url-or-query>...] [--type album|song] [--playlist <name>] [--autostart] [--list] [--clear]
+          clickwheel sync-music [--volume <path>]
+          clickwheel mcp
         """
         FileHandle.standardOutput.write(Data((text + "\n").utf8))
     }
 
     private static func agentError(_ text: String) -> NSError {
-        NSError(domain: "GrooveDock", code: 4, userInfo: [NSLocalizedDescriptionKey: text])
+        NSError(domain: "ClickWheel", code: 4, userInfo: [NSLocalizedDescriptionKey: text])
     }
 }

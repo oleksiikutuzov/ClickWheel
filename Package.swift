@@ -1,3 +1,3 @@
 // swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "GrooveDock", platforms: [.macOS(.v14)], products: [.executable(name: "GrooveDock", targets: ["GrooveDock"])], targets: [.executableTarget(name: "GrooveDock")], swiftLanguageModes: [.v5])
+let package = Package(name: "ClickWheel", platforms: [.macOS(.v14)], products: [.executable(name: "ClickWheel", targets: ["ClickWheel"])], targets: [.executableTarget(name: "ClickWheel")], swiftLanguageModes: [.v5])
