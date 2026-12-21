@@ -173,6 +173,10 @@ private struct OverviewView: View {
                                     Text("• \(health.orphanedFiles.count) orphaned audio file\(health.orphanedFiles.count == 1 ? "" : "s") (\(formatBytes(health.orphanedBytes))) in iPod_Control/Music not indexed in iTunesDB")
                                         .font(.callout).foregroundStyle(.secondary)
                                 }
+                                if health.unlinkedAlbumTracks > 0 {
+                                    Text("• \(health.unlinkedAlbumTracks) track\(health.unlinkedAlbumTracks == 1 ? "" : "s") missing album table links (blocks macOS Play Counts sync until repaired)")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                }
                                 if health.hasPendingPlayCounts || health.pendingOTGCount > 0 {
                                     Text("• Unsynced road data: \(health.hasPendingPlayCounts ? "Play Counts & Ratings" : "")\(health.hasPendingPlayCounts && health.pendingOTGCount > 0 ? " + " : "")\(health.pendingOTGCount > 0 ? "\(health.pendingOTGCount) Click Wheel On-The-Go playlist(s)" : "")")
                                         .font(.callout).foregroundStyle(.secondary)

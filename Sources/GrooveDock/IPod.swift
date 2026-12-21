@@ -74,11 +74,12 @@ struct IPodHealthReport: Equatable, Sendable {
     var missingTrackIDs: [UInt32]
     var orphanedFiles: [URL]
     var orphanedBytes: Int64
+    var unlinkedAlbumTracks: Int = 0
     var hasPendingPlayCounts: Bool
     var pendingOTGCount: Int
 
     var isHealthy: Bool {
-        missingTrackIDs.isEmpty && orphanedFiles.isEmpty && !hasPendingPlayCounts && pendingOTGCount == 0
+        missingTrackIDs.isEmpty && orphanedFiles.isEmpty && unlinkedAlbumTracks == 0 && !hasPendingPlayCounts && pendingOTGCount == 0
     }
 }
 
@@ -125,8 +126,12 @@ enum IPod {
         var audioBytes: Int64 = 0
         if let control = resolveCaseInsensitiveChild(in: volumeURL, named: "iPod_Control"),
            let music = resolveCaseInsensitiveChild(in: control, named: "Music"),
-           let enumerator = FileManager.default.enumerator(at: music, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles]) {
+           let enumerator = FileManager.default.enumerator(at: music, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: []) {
             for case let file as URL in enumerator {
+                if file.lastPathComponent.hasPrefix(".") {
+                    enumerator.skipDescendants()
+                    continue
+                }
                 if let r = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), r.isRegularFile == true {
                     audioBytes += Int64(r.fileSize ?? 0)
                 }
@@ -191,8 +196,13 @@ enum IPod {
         var orphanBytes: Int64 = 0
         if let control = resolveCaseInsensitiveChild(in: volumeURL, named: "iPod_Control"),
            let music = resolveCaseInsensitiveChild(in: control, named: "Music"),
-           let enumerator = FileManager.default.enumerator(at: music, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles]) {
-            for case let file as URL in enumerator where audioExtensions.contains(file.pathExtension.lowercased()) {
+           let enumerator = FileManager.default.enumerator(at: music, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: []) {
+            for case let file as URL in enumerator {
+                if file.lastPathComponent.hasPrefix(".") {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard audioExtensions.contains(file.pathExtension.lowercased()) else { continue }
                 let key = file.standardizedFileURL.path.lowercased()
                 if !knownPaths.contains(key) {
                     orphans.append(file)
@@ -207,12 +217,17 @@ enum IPod {
             .flatMap { resolveCaseInsensitiveChild(in: $0, named: "iTunes") }
         let hasPLC = itunesDir.flatMap { resolveCaseInsensitiveChild(in: $0, named: "Play Counts") } != nil
         let otgCount = itunesDir.map { findOTGFiles(in: $0).count } ?? 0
+        let unlinked = itunesDir
+            .flatMap { resolveCaseInsensitiveChild(in: $0, named: "iTunesDB") }
+            .flatMap { try? Data(contentsOf: $0) }
+            .map { countUnlinkedAlbumTracks(in: $0) } ?? 0
 
         return IPodHealthReport(
             totalDBTracks: library.tracks.count,
             missingTrackIDs: missing,
             orphanedFiles: orphans,
             orphanedBytes: orphanBytes,
+            unlinkedAlbumTracks: unlinked,
             hasPendingPlayCounts: hasPLC,
             pendingOTGCount: otgCount
         )
@@ -352,11 +367,12 @@ enum IPod {
             let mhodCount = Int(section.readUInt32LE(at: pos + 12))
             let mhipCount = Int(section.readUInt32LE(at: pos + 16))
             let isMaster = section[pos + 20] == 1
+            let isPodcastList = pos + 44 <= section.count && section.readUInt16LE(at: pos + 42) == 1
             let plid = pos + 36 <= section.count ? section.readUInt64LE(at: pos + 28) : UInt64(idx + 1)
             guard pTotal >= pHeader, pos + pTotal <= section.count else { break }
 
             var name = isMaster ? "iPod Library" : "Playlist \(idx + 1)"
-            var isSmart = false
+            var isSmart = isPodcastList
             var cPos = pos + pHeader
             for _ in 0..<mhodCount {
                 guard cPos + 16 <= pos + pTotal, section.readASCII(at: cPos) == "mhod" else { break }
@@ -753,9 +769,16 @@ enum IPod {
         let report = try scanHealth(on: volumeURL)
         let pruned = try deleteTracks(ids: Set(report.missingTrackIDs), from: volumeURL, deleteFiles: false)
 
+        let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        if orphanInfos.isEmpty && report.unlinkedAlbumTracks > 0 && FileManager.default.fileExists(atPath: dbURL.path) {
+            let originalData = try Data(contentsOf: dbURL)
+            let parsed = try parseDatabase(originalData)
+            let updatedData = assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: parsed.sections)
+            try writeDatabaseAtomically(updatedData, to: dbURL, in: itunesDir)
+        }
         var recovered = 0
         if !orphanInfos.isEmpty {
-            let (controlDir, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+            let (controlDir, _, _, _, _) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
             let originalData = FileManager.default.fileExists(atPath: dbURL.path)
                 ? try Data(contentsOf: dbURL)
                 : makeEmptyDatabase(name: volumeURL.lastPathComponent)
@@ -863,8 +886,8 @@ enum IPod {
             snapshots.append(IPodBackupSnapshot(name: "Initial Automatic Backup", url: defaultBak, date: vals?.contentModificationDate ?? Date.distantPast, sizeBytes: Int64(vals?.fileSize ?? 0)))
         }
         let backupsDir = itunes.appendingPathComponent("Backups")
-        if let files = try? FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
-            for file in files where file.pathExtension == "bak" {
+        if let files = try? FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey], options: []) {
+            for file in files where !file.lastPathComponent.hasPrefix(".") && file.pathExtension == "bak" {
                 let vals = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
                 snapshots.append(IPodBackupSnapshot(name: file.deletingPathExtension().lastPathComponent, url: file, date: vals?.contentModificationDate ?? Date.distantPast, sizeBytes: Int64(vals?.fileSize ?? 0)))
             }
@@ -885,9 +908,9 @@ enum IPod {
 
     static func listNotes(on volumeURL: URL) -> [IPodNote] {
         let notesDir = resolveCaseInsensitiveChild(in: volumeURL, named: "Notes") ?? volumeURL.appendingPathComponent("Notes")
-        guard let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        guard let items = try? FileManager.default.contentsOfDirectory(at: notesDir, includingPropertiesForKeys: [.isRegularFileKey], options: []) else { return [] }
         var notes = [IPodNote]()
-        for url in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+        for url in items.filter({ !$0.lastPathComponent.hasPrefix(".") }).sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             let ext = url.pathExtension.lowercased()
             guard ext == "txt" || ext.isEmpty || ext == "linx" else { continue }
@@ -948,8 +971,8 @@ enum IPod {
         try fm.createDirectory(at: musicDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: itunesDir, withIntermediateDirectories: true)
 
-        var musicFolders = (try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]))?
-            .filter { $0.lastPathComponent.uppercased().hasPrefix("F") }
+        var musicFolders = (try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: [.isDirectoryKey], options: []))?
+            .filter { !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent.uppercased().hasPrefix("F") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
         if musicFolders.isEmpty {
             for i in 0..<20 {
@@ -982,11 +1005,208 @@ enum IPod {
     }
 
     private static func assembleDatabase(mhbdHeader: Data, sections: [Data]) -> Data {
+        var syncedSections = sections
+        synchronizeAlbumList(sections: &syncedSections, macNow: currentMacTime())
         var result = mhbdHeader
-        let total = result.count + sections.reduce(0) { $0 + $1.count }
+        let total = result.count + syncedSections.reduce(0) { $0 + $1.count }
         result.writeUInt32LE(UInt32(total), at: 8)
-        for sec in sections { result.append(sec) }
+        for sec in syncedSections { result.append(sec) }
         return result
+    }
+
+    private static func countUnlinkedAlbumTracks(in data: Data) -> Int {
+        guard data.count >= 32, data.readASCII(at: 0) == "mhbd" else { return 0 }
+        let headerLen = Int(data.readUInt32LE(at: 4))
+        let sectionCount = Int(data.readUInt32LE(at: 20))
+        guard headerLen >= 32, headerLen <= data.count else { return 0 }
+        var cursor = headerLen
+        var albumIDs = Set<UInt32>()
+        var hasAlbumList = false
+        var trackSlice: Data?
+        for _ in 0..<sectionCount {
+            guard cursor + 16 <= data.count, data.readASCII(at: cursor) == "mhsd" else { break }
+            let sh = Int(data.readUInt32LE(at: cursor + 4))
+            let st = Int(data.readUInt32LE(at: cursor + 8))
+            let stype = Int(data.readUInt32LE(at: cursor + 12))
+            guard sh >= 16, st >= sh, cursor + st <= data.count else { break }
+            let slice = Data(data[cursor ..< cursor + st])
+            if stype == 4, sh + 12 <= slice.count, slice.readASCII(at: sh) == "mhla" {
+                hasAlbumList = true
+                let lh = Int(slice.readUInt32LE(at: sh + 4))
+                let cnt = Int(slice.readUInt32LE(at: sh + 8))
+                var p = sh + lh
+                for _ in 0..<cnt {
+                    guard p + 20 <= slice.count, slice.readASCII(at: p) == "mhia" else { break }
+                    let it = Int(slice.readUInt32LE(at: p + 8))
+                    albumIDs.insert(slice.readUInt32LE(at: p + 16))
+                    guard it >= 20, p + it <= slice.count else { break }
+                    p += it
+                }
+            } else if stype == 1 {
+                trackSlice = slice
+            }
+            cursor += st
+        }
+        guard hasAlbumList, let tracks = trackSlice else { return 0 }
+        let sh = Int(tracks.readUInt32LE(at: 4))
+        guard sh + 12 <= tracks.count, tracks.readASCII(at: sh) == "mhlt" else { return 0 }
+        let lh = Int(tracks.readUInt32LE(at: sh + 4))
+        let cnt = Int(tracks.readUInt32LE(at: sh + 8))
+        var pos = sh + lh
+        var unlinked = 0
+        for _ in 0..<cnt {
+            guard pos + 20 <= tracks.count, tracks.readASCII(at: pos) == "mhit" else { break }
+            let hLen = Int(tracks.readUInt32LE(at: pos + 4))
+            let tLen = Int(tracks.readUInt32LE(at: pos + 8))
+            guard tLen >= hLen, pos + tLen <= tracks.count else { break }
+            if hLen >= 292 {
+                let aid = tracks.readUInt32LE(at: pos + 288)
+                if aid == 0 || !albumIDs.contains(aid) { unlinked += 1 }
+            }
+            pos += tLen
+        }
+        return unlinked
+    }
+
+    private static func synchronizeAlbumList(sections: inout [Data], macNow: UInt32) {
+        guard let albumSecIdx = sections.firstIndex(where: {
+            $0.count >= 16 && Int($0.readUInt32LE(at: 12)) == 4
+        }), let trackSecIdx = sections.firstIndex(where: {
+            $0.count >= 16 && Int($0.readUInt32LE(at: 12)) == 1
+        }) else { return }
+
+        let aSecHeader = Int(sections[albumSecIdx].readUInt32LE(at: 4))
+        guard aSecHeader + 12 <= sections[albumSecIdx].count,
+              sections[albumSecIdx].readASCII(at: aSecHeader) == "mhla" else { return }
+
+        let mhlaHeader = Int(sections[albumSecIdx].readUInt32LE(at: aSecHeader + 4))
+        var albumCount = sections[albumSecIdx].readUInt32LE(at: aSecHeader + 8)
+        var maxAlbumID: UInt32 = 1000
+        var existingIDs = Set<UInt32>()
+        var albumsByKey = [String: UInt32]()
+
+        var p = aSecHeader + mhlaHeader
+        for _ in 0..<albumCount {
+            guard p + 20 <= sections[albumSecIdx].count, sections[albumSecIdx].readASCII(at: p) == "mhia" else { break }
+            let ih = Int(sections[albumSecIdx].readUInt32LE(at: p + 4))
+            let it = Int(sections[albumSecIdx].readUInt32LE(at: p + 8))
+            let mc = Int(sections[albumSecIdx].readUInt32LE(at: p + 12))
+            let aid = sections[albumSecIdx].readUInt32LE(at: p + 16)
+            guard it >= ih, p + it <= sections[albumSecIdx].count else { break }
+            existingIDs.insert(aid)
+            maxAlbumID = max(maxAlbumID, aid)
+
+            var albTitle = "", albArtist = ""
+            var mp = p + ih
+            for _ in 0..<mc {
+                guard mp + 16 <= p + it, sections[albumSecIdx].readASCII(at: mp) == "mhod" else { break }
+                let mh = Int(sections[albumSecIdx].readUInt32LE(at: mp + 4))
+                let mt = Int(sections[albumSecIdx].readUInt32LE(at: mp + 8))
+                let mtype = Int(sections[albumSecIdx].readUInt16LE(at: mp + 12))
+                guard mh >= 24, mt >= mh, mp + mt <= p + it else { break }
+                if (mtype == 200 || mtype == 201), mt >= mh + 16 {
+                    let sLen = Int(sections[albumSecIdx].readUInt32LE(at: mp + mh + 4))
+                    let enc = sections[albumSecIdx].readUInt32LE(at: mp + mh + 8)
+                    let sStart = mp + mh + 16
+                    if sLen > 0, sStart + sLen <= mp + mt {
+                        let str = decodeMhodString(sections[albumSecIdx][sStart ..< (sStart + sLen)], encoding: enc)
+                        if mtype == 200 { albTitle = str }
+                        else { albArtist = str }
+                    }
+                }
+                mp += mt
+            }
+            if !albTitle.isEmpty {
+                albumsByKey["\(albArtist.lowercased())|\(albTitle.lowercased())"] = aid
+            }
+            p += it
+        }
+
+        let tSecHeader = Int(sections[trackSecIdx].readUInt32LE(at: 4))
+        guard tSecHeader + 12 <= sections[trackSecIdx].count,
+              sections[trackSecIdx].readASCII(at: tSecHeader) == "mhlt" else { return }
+        let mhltHeader = Int(sections[trackSecIdx].readUInt32LE(at: tSecHeader + 4))
+        let songCount = Int(sections[trackSecIdx].readUInt32LE(at: tSecHeader + 8))
+        var tPos = tSecHeader + mhltHeader
+        var newMhias = Data()
+
+        for _ in 0..<songCount {
+            guard tPos + 20 <= sections[trackSecIdx].count, sections[trackSecIdx].readASCII(at: tPos) == "mhit" else { break }
+            let hLen = Int(sections[trackSecIdx].readUInt32LE(at: tPos + 4))
+            let tLen = Int(sections[trackSecIdx].readUInt32LE(at: tPos + 8))
+            let mCount = Int(sections[trackSecIdx].readUInt32LE(at: tPos + 12))
+            guard tLen >= hLen, tPos + tLen <= sections[trackSecIdx].count else { break }
+
+            if hLen >= 292 {
+                let currentAID = sections[trackSecIdx].readUInt32LE(at: tPos + 288)
+                if currentAID == 0 || !existingIDs.contains(currentAID) {
+                    var album = "", artist = "", albumArtist = ""
+                    var mp = tPos + hLen
+                    for _ in 0..<mCount {
+                        guard mp + 16 <= tPos + tLen, sections[trackSecIdx].readASCII(at: mp) == "mhod" else { break }
+                        let mh = Int(sections[trackSecIdx].readUInt32LE(at: mp + 4))
+                        let mt = Int(sections[trackSecIdx].readUInt32LE(at: mp + 8))
+                        let mtype = Int(sections[trackSecIdx].readUInt16LE(at: mp + 12))
+                        guard mh >= 24, mt >= mh, mp + mt <= tPos + tLen else { break }
+                        if [3, 4, 22].contains(mtype), mt >= mh + 16 {
+                            let sLen = Int(sections[trackSecIdx].readUInt32LE(at: mp + mh + 4))
+                            let enc = sections[trackSecIdx].readUInt32LE(at: mp + mh + 8)
+                            let sStart = mp + mh + 16
+                            if sLen > 0, sStart + sLen <= mp + mt {
+                                let str = decodeMhodString(sections[trackSecIdx][sStart ..< (sStart + sLen)], encoding: enc)
+                                if mtype == 3 { album = str }
+                                else if mtype == 4 { artist = str }
+                                else if mtype == 22 { albumArtist = str }
+                            }
+                        }
+                        mp += mt
+                    }
+                    let effAlbum = album.isEmpty ? "Unknown Album" : album
+                    let effArtist = albumArtist.isEmpty ? (artist.isEmpty ? "Unknown Artist" : artist) : albumArtist
+                    let key = "\(effArtist.lowercased())|\(effAlbum.lowercased())"
+                    let aid: UInt32
+                    if let found = albumsByKey[key] {
+                        aid = found
+                    } else {
+                        maxAlbumID += 1
+                        aid = maxAlbumID
+                        albumsByKey[key] = aid
+                        existingIDs.insert(aid)
+                        albumCount += 1
+                        newMhias.append(makeMhia(albumID: aid, album: effAlbum, artist: effArtist, macNow: macNow))
+                    }
+                    sections[trackSecIdx].writeUInt32LE(aid, at: tPos + 288)
+                }
+            }
+            tPos += tLen
+        }
+
+        if !newMhias.isEmpty {
+            sections[albumSecIdx].writeUInt32LE(albumCount, at: aSecHeader + 8)
+            sections[albumSecIdx].append(newMhias)
+            sections[albumSecIdx].writeUInt32LE(UInt32(sections[albumSecIdx].count), at: 8)
+        }
+    }
+
+    private static func makeMhia(albumID: UInt32, album: String, artist: String, macNow: UInt32) -> Data {
+        var mhods = makeStringMhod(type: 200, string: album)
+        var count: UInt32 = 1
+        if !artist.isEmpty {
+            mhods.append(makeStringMhod(type: 201, string: artist))
+            count += 1
+        }
+        var d = Data()
+        d.appendASCII("mhia")
+        d.appendUInt32LE(88)
+        d.appendUInt32LE(UInt32(88 + mhods.count))
+        d.appendUInt32LE(count)
+        d.appendUInt32LE(albumID)
+        d.appendUInt64LE(nextDBID(seed: albumID, timestamp: macNow))
+        d.appendUInt32LE(2)
+        d.appendZeros(56)
+        precondition(d.count == 88)
+        d.append(mhods)
+        return d
     }
 
     private static func parseDatabase(_ data: Data) throws -> ParsedDatabase {
@@ -1624,9 +1844,9 @@ enum IPod {
     }
 
     private static func findOTGFiles(in itunesDir: URL) -> [URL] {
-        let items = (try? FileManager.default.contentsOfDirectory(at: itunesDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])) ?? []
+        let items = (try? FileManager.default.contentsOfDirectory(at: itunesDir, includingPropertiesForKeys: [.isRegularFileKey], options: [])) ?? []
         return items
-            .filter { $0.lastPathComponent.lowercased().hasPrefix("otgplaylistinfo") }
+            .filter { !$0.lastPathComponent.hasPrefix(".") && $0.lastPathComponent.lowercased().hasPrefix("otgplaylistinfo") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 

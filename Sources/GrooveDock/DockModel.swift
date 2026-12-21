@@ -165,6 +165,9 @@ struct Job: Identifiable {
             return
         }
         do {
+            if !running, let synced = try? IPod.syncPlayCountsAndOTG(on: vol), (synced.updatedTracks > 0 || synced.savedOTGPlaylists > 0) {
+                infoBanner = "Synced \(synced.updatedTracks) played track\(synced.updatedTracks == 1 ? "" : "s") and \(synced.savedOTGPlaylists) On-The-Go playlist\(synced.savedOTGPlaylists == 1 ? "" : "s")."
+            }
             let lib = try IPod.loadLibrary(from: vol)
             tracks = lib.tracks
             playlists = lib.playlists
@@ -370,7 +373,7 @@ struct Job: Identifiable {
                     try IPod.repairDatabase(on: vol, orphanInfos: orphanInfos)
                 }.value
                 reloadIPodData()
-                infoBanner = "Repair complete: \(result.recoveredOrphans) orphan\(result.recoveredOrphans == 1 ? "" : "s") recovered, \(result.prunedDead) missing track\(result.prunedDead == 1 ? "" : "s") pruned, \(result.syncedOTG) OTG playlist\(result.syncedOTG == 1 ? "" : "s") saved."
+                infoBanner = "Repair complete: \(result.recoveredOrphans) orphan\(result.recoveredOrphans == 1 ? "" : "s") recovered, \(result.prunedDead) dead pruned, \(currentHealth.unlinkedAlbumTracks) album link\(currentHealth.unlinkedAlbumTracks == 1 ? "" : "s") fixed."
             } catch {
                 infoBanner = ""
                 message = error.localizedDescription

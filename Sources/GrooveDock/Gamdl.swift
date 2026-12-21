@@ -159,10 +159,17 @@ enum Gamdl {
     }
 
     static func downloadedFiles(in directory: URL) -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: []) else { return [] }
         var files = [URL]()
-        for case let file as URL in enumerator where audioExtensions.contains(file.pathExtension.lowercased()) {
-            files.append(file)
+        for case let file as URL in enumerator {
+            let name = file.lastPathComponent
+            if name.hasPrefix(".") {
+                enumerator.skipDescendants()
+                continue
+            }
+            if audioExtensions.contains(file.pathExtension.lowercased()) {
+                files.append(file)
+            }
         }
         return files.sorted { $0.path < $1.path }
     }

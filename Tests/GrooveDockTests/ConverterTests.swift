@@ -159,10 +159,16 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try FileManager.default.createDirectory(at: devDir, withIntermediateDirectories: true)
         try Data("ModelNumStr: M9282\nvisibleBuildID: 0x03118000 (3.1.1)\npszSerialNumber: JQ440000ABC\nBoardHwName: iPod P98\n".utf8)
             .write(to: devDir.appendingPathComponent("SysInfo"))
+        // Verify UF_HIDDEN flag on iPod_Control/Music does not hide audioBytes or orphans
+        var musicControlURL = fakeIPod.appendingPathComponent("iPod_Control/Music")
+        var hiddenVals = URLResourceValues()
+        hiddenVals.isHidden = true
+        try musicControlURL.setResourceValues(hiddenVals)
         let devInfo = IPod.deviceInfo(for: fakeIPod)
         XCTAssertEqual(devInfo.modelNumber, "M9282")
         XCTAssertEqual(devInfo.firmwareVersion, "3.1.1")
         XCTAssertEqual(devInfo.serialNumber, "JQ440000ABC")
+        XCTAssertTrue(devInfo.audioBytes > 0)
 
         let lib1 = try IPod.loadLibrary(from: fakeIPod)
         XCTAssertEqual(lib1.tracks.count, 2)
