@@ -132,6 +132,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var catalogEntity: CatalogEntity = .album
     @Published var catalogResults = [CatalogItem]()
     @Published var catalogSearching = false
+    @Published var catalogHasSearched = false
     @Published var remoteArtwork = [URL: NSImage]()
 
     // iPod State
@@ -193,6 +194,9 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var selectedPlaylistID: UInt64?
     @Published var newPlaylistName = ""
     @Published var selectedNoteID: String?
+    @Published var playlistPendingDelete: IPodPlaylist? = nil
+    @Published var notePendingDelete: IPodNote? = nil
+    @Published var pendingNoteSwitchTarget: String?? = nil
     @Published var draftNoteTitle = ""
     @Published var draftNoteBody = ""
 
@@ -1055,6 +1059,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         searchTask?.cancel()
         guard !query.isEmpty else {
             catalogSearching = false
+            catalogHasSearched = false
             catalogResults = []
             return
         }
@@ -1074,6 +1079,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                     try await Gamdl.searchCatalog(term: query, entity: entity)
                 }.value
                 guard let self, self.searchGeneration == gen, !Task.isCancelled else { return }
+                self.catalogHasSearched = true
                 self.catalogResults = items
                 for item in items.prefix(12) {
                     self.requestRemoteArtwork(for: item.artworkURL)
@@ -1082,8 +1088,54 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 return
             } catch {
                 guard let self, self.searchGeneration == gen, !Task.isCancelled else { return }
+                self.catalogHasSearched = true
                 self.message = error.localizedDescription
             }
+        }
+    }
+
+    var hasUnsavedNoteChanges: Bool {
+        if let id = selectedNoteID, let note = notes.first(where: { $0.id == id }) {
+            return draftNoteTitle != note.name || draftNoteBody != note.content
+        }
+        return !draftNoteBody.isEmpty || (!draftNoteTitle.isEmpty && draftNoteTitle != "Untitled Note")
+    }
+
+    var isQueueActivelyRunning: Bool {
+        running && jobs.contains { ["Downloading", "Inspecting", "Converting", "Syncing iPod"].contains($0.state) }
+    }
+
+    func requestSelectNote(_ id: String?) {
+        guard id != selectedNoteID else { return }
+        if hasUnsavedNoteChanges {
+            pendingNoteSwitchTarget = .some(id)
+        } else {
+            applyNoteSelection(id)
+        }
+    }
+
+    func requestNewNote() {
+        if hasUnsavedNoteChanges {
+            pendingNoteSwitchTarget = .some(nil)
+        } else {
+            applyNoteSelection(nil)
+        }
+    }
+
+    func confirmDiscardNoteChanges() {
+        guard let target = pendingNoteSwitchTarget else { return }
+        pendingNoteSwitchTarget = nil
+        applyNoteSelection(target)
+    }
+
+    private func applyNoteSelection(_ id: String?) {
+        selectedNoteID = id
+        if let id, let found = notes.first(where: { $0.id == id }) {
+            draftNoteTitle = found.name
+            draftNoteBody = found.content
+        } else {
+            draftNoteTitle = "Untitled Note"
+            draftNoteBody = ""
         }
     }
 

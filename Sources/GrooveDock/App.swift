@@ -201,6 +201,7 @@ private struct StarRatingInline: View {
                             .foregroundStyle(idx <= stars ? Color.yellow : Color.secondary.opacity(0.32))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Rate \(idx) star\(idx == 1 ? "" : "s")")
                 } else if idx <= stars {
                     Image(systemName: "star.fill")
                         .font(.system(size: 10))
@@ -390,6 +391,7 @@ struct ContentView: View {
                             Image(systemName: "xmark").frame(width: 22, height: 22)
                         }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss banner")
                     }
                 }
                 .padding(.horizontal, 18).padding(.vertical, 11)
@@ -438,7 +440,7 @@ private struct RichNowPlayingBar: View {
     @ObservedObject var model: DockModel
 
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 12) {
             ArtworkThumbnail(image: model.playingArtwork, seedTitle: model.playingTitle, size: 44, cornerRadius: 10)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -457,13 +459,13 @@ private struct RichNowPlayingBar: View {
                     }
                 }
             }
-            .frame(minWidth: 165, maxWidth: 255, alignment: .leading)
+            .frame(minWidth: 130, maxWidth: 220, alignment: .leading)
 
             // Scrubber
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text(formatClock(model.playbackTime))
                     .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 34, alignment: .trailing)
                 Slider(
                     value: Binding(
                         get: { min(model.playbackTime, max(0.1, model.playbackDuration)) },
@@ -472,19 +474,20 @@ private struct RichNowPlayingBar: View {
                     in: 0...max(0.1, model.playbackDuration)
                 )
                 .controlSize(.small)
-                .frame(minWidth: 120, maxWidth: 230)
+                .frame(minWidth: 80, maxWidth: 210)
                 Text(formatClock(model.playbackDuration))
                     .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 36, alignment: .leading)
+                    .frame(width: 34, alignment: .leading)
             }
 
             // Transport & Lyrics
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Button(action: model.playPrevious) {
                     Image(systemName: "backward.fill").frame(width: 26, height: 26)
                 }
                 .buttonStyle(.borderless)
                 .disabled(!model.canPlayPreviousOrNext && model.playbackTime < 3)
+                .accessibilityLabel("Previous Track")
 
                 Button(action: model.togglePauseResume) {
                     Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
@@ -492,12 +495,14 @@ private struct RichNowPlayingBar: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(model.isPaused ? "Play" : "Pause")
 
                 Button { model.playNext() } label: {
                     Image(systemName: "forward.fill").frame(width: 26, height: 26)
                 }
                 .buttonStyle(.borderless)
                 .disabled(!model.canPlayPreviousOrNext)
+                .accessibilityLabel("Next Track")
 
                 if model.playingTrackID != nil {
                     Button {
@@ -509,6 +514,7 @@ private struct RichNowPlayingBar: View {
                     }
                     .buttonStyle(.borderless)
                     .help("View Embedded Lyrics")
+                    .accessibilityLabel("Embedded Lyrics")
                     .popover(isPresented: $model.showLyricsPopover, arrowEdge: .top) {
                         LyricsPopoverView(model: model)
                     }
@@ -521,9 +527,10 @@ private struct RichNowPlayingBar: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Stop Playback")
+                .accessibilityLabel("Stop Playback")
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .frame(maxWidth: 850)
         .liquidGlassCapsule(interactive: true)
@@ -618,7 +625,11 @@ private struct OverviewView: View {
                         }
 
                         Divider()
-                        HStack(spacing: 26) {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 112), spacing: 16, alignment: .leading)],
+                            alignment: .leading,
+                            spacing: 12
+                        ) {
                             StatBadge(title: "Songs", value: "\(model.tracks.count)")
                             StatBadge(title: "Audio", value: formatBytes(info.audioBytes))
                             StatBadge(title: "Playlists", value: "\(max(0, model.playlists.count - 1))")
@@ -914,7 +925,11 @@ private struct ListeningStatsCard: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 28) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 112), spacing: 16, alignment: .leading)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 StatBadge(title: "Total Plays", value: "\(stats.totalPlays)")
                 StatBadge(title: "Time Listened", value: formatHoursMinutes(stats.totalListeningSeconds))
                 StatBadge(title: "Songs Played", value: "\(stats.playedTracksCount) / \(stats.totalTracks)")
@@ -1009,7 +1024,11 @@ private struct LibraryView: View {
             Group {
                 switch model.libraryViewMode {
                 case .songs:
-                    TrackTableView(model: model, tracks: model.filteredTracks)
+                    if model.filteredTracks.isEmpty {
+                        ContentUnavailableView.search(text: model.librarySearch)
+                    } else {
+                        TrackTableView(model: model, tracks: model.filteredTracks)
+                    }
                 case .albums:
                     AlbumBrowserContainer(model: model)
                 case .columns:
@@ -1240,6 +1259,7 @@ private struct AlbumBrowserContainer: View {
                                                 .liquidGlassCapsule()
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("Play \(group.title)")
                                         .padding(10)
                                     }
                                     Text(group.title)
@@ -1306,28 +1326,31 @@ private struct AlbumDetailView: View {
                         ].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
 
-                        LiquidGlassBar(spacing: 12) {
-                            Button("Play Album", systemImage: "play.fill") {
-                                if let first = album.tracks.first(where: \.fileExists) {
-                                    model.playTrack(first, queue: album.tracks)
-                                }
-                            }.glassButton(prominent: true)
+                        VStack(alignment: .leading, spacing: 8) {
+                            LiquidGlassBar(spacing: 10) {
+                                Button("Play Album", systemImage: "play.fill") {
+                                    if let first = album.tracks.first(where: \.fileExists) {
+                                        model.playTrack(first, queue: album.tracks)
+                                    }
+                                }.glassButton(prominent: true)
 
-                            Button("Edit Album Tags…", systemImage: "tag") {
-                                model.openTagEditor(for: Set(album.tracks.map(\.id)))
-                            }.glassButton().disabled(model.running)
+                                Button("Edit Album Tags…", systemImage: "tag") {
+                                    model.openTagEditor(for: Set(album.tracks.map(\.id)))
+                                }.glassButton().disabled(model.running)
 
-                            Button("Extract Album…", systemImage: "square.and.arrow.up") {
-                                model.extractTracksToMac(album.tracks)
-                            }.glassButton().disabled(model.running)
+                                Button("Extract Album…", systemImage: "square.and.arrow.up") {
+                                    model.extractTracksToMac(album.tracks)
+                                }.glassButton().disabled(model.running)
+                            }
+                            LiquidGlassBar(spacing: 10) {
+                                Button("Pocket Lyrics", systemImage: "music.mic") {
+                                    model.exportPocketLyricsToNotes(for: album.tracks)
+                                }.glassButton().disabled(model.running)
 
-                            Button("Pocket Lyrics", systemImage: "music.mic") {
-                                model.exportPocketLyricsToNotes(for: album.tracks)
-                            }.glassButton().disabled(model.running)
-
-                            Button("AI Liner Notes", systemImage: "sparkles") {
-                                model.generateAILinerNotes(subject: "\(album.artist) — \(album.title)", matchingTracks: album.tracks)
-                            }.glassButton().disabled(model.running || model.aiGenerating)
+                                Button("AI Liner Notes", systemImage: "sparkles") {
+                                    model.generateAILinerNotes(subject: "\(album.artist) — \(album.title)", matchingTracks: album.tracks)
+                                }.glassButton().disabled(model.running || model.aiGenerating)
+                            }
                         }.padding(.top, 8)
                     }
                     Spacer()
@@ -1691,7 +1714,7 @@ private struct PlaylistsView: View {
                                     }
                                     if !playlist.isMaster && !playlist.isSmart {
                                         Button("Delete Playlist", systemImage: "trash", role: .destructive) {
-                                            model.deleteSelectedPlaylist(playlist)
+                                            model.playlistPendingDelete = playlist
                                         }.glassButton().disabled(model.running)
                                     }
                                 }
@@ -1709,10 +1732,12 @@ private struct PlaylistsView: View {
                                             HStack(spacing: 14) {
                                                 Text("\(index + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
                                                 Button { model.togglePlay(track, queue: resolved) } label: {
-                                                    Image(systemName: model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill")
+                                                    Image(systemName: !track.fileExists
+                                                          ? "exclamationmark.triangle.fill"
+                                                          : (model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill"))
                                                         .symbolRenderingMode(.hierarchical)
-                                                        .foregroundStyle(model.playingTrackID == track.id ? Color.accentColor : Color.secondary)
-                                                }.buttonStyle(.borderless)
+                                                        .foregroundStyle(!track.fileExists ? Color.orange : (model.playingTrackID == track.id ? Color.accentColor : Color.secondary))
+                                                }.buttonStyle(.borderless).disabled(!track.fileExists)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(track.title).fontWeight(.medium)
                                                     Text("\(track.artist) · \(track.album)").font(.caption).foregroundStyle(.secondary)
@@ -1727,7 +1752,7 @@ private struct PlaylistsView: View {
                                                         Image(systemName: "minus.circle")
                                                             .foregroundStyle(.secondary)
                                                             .frame(width: 24, height: 24)
-                                                    }.buttonStyle(.borderless).help("Remove from playlist")
+                                                    }.buttonStyle(.borderless).help("Remove from playlist").accessibilityLabel("Remove from playlist")
                                                 }
                                             }.padding(.vertical, 5)
                                         }
@@ -1877,6 +1902,24 @@ private struct PlaylistsView: View {
                 }
             }
         }
+        .alert(
+            "Delete Playlist?",
+            isPresented: Binding(
+                get: { model.playlistPendingDelete != nil },
+                set: { if !$0 { model.playlistPendingDelete = nil } }
+            ),
+            presenting: model.playlistPendingDelete
+        ) { pl in
+            Button("Delete", role: .destructive) {
+                model.playlistPendingDelete = nil
+                model.deleteSelectedPlaylist(pl)
+            }
+            Button("Cancel", role: .cancel) {
+                model.playlistPendingDelete = nil
+            }
+        } message: { pl in
+            Text("Delete '\(pl.name)' from your iPod? Songs remain in your library.")
+        }
     }
 
     private func makePlaylist() {
@@ -1953,7 +1996,7 @@ private struct CatalogQueueButton: View {
         if let job = model.queueJob(for: item), !["Failed", "Cancelled"].contains(job.state) {
             if job.state == "Completed" {
                 Button {} label: {
-                    Label(job.pushedToIPod ? "On iPod" : "In Queue", systemImage: "checkmark.circle.fill")
+                    Label(job.pushedToIPod ? "On iPod" : "Downloaded", systemImage: "checkmark.circle.fill")
                 }
                 .glassButton()
                 .disabled(true)
@@ -1991,7 +2034,7 @@ private struct ImportQueueView: View {
                     .liquidGlassTabs()
                     .fixedSize(horizontal: true, vertical: false)
 
-                    if model.running && model.addPane != .queue {
+                    if model.isQueueActivelyRunning && model.addPane != .queue {
                         Button("View Live Queue", systemImage: "arrow.down.circle") { model.addPane = .queue }
                             .glassButton(prominent: true)
                     }
@@ -2233,10 +2276,14 @@ private struct CatalogSearchView: View {
                         .textFieldStyle(.plain)
                         .onSubmit(model.performCatalogSearch)
                     if !model.catalogQuery.isEmpty {
-                        Button { model.catalogQuery = "" } label: {
+                        Button {
+                            model.catalogQuery = ""
+                            model.catalogHasSearched = false
+                        } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -2269,12 +2316,17 @@ private struct CatalogSearchView: View {
                 .frame(maxWidth: .infinity)
                 Spacer()
             } else if model.catalogResults.isEmpty {
-                ContentUnavailableView(
-                    "Browse Apple Music Catalog",
-                    systemImage: "music.quarternote.3",
-                    description: Text("Search any artist, album, or song above to preview tracks and send lossless 16-bit / 44.1 kHz ALAC straight to your iPod via gamdl.")
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.catalogHasSearched && !model.catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ContentUnavailableView.search(text: model.catalogQuery)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView(
+                        "Browse Apple Music Catalog",
+                        systemImage: "music.quarternote.3",
+                        description: Text("Search any artist, album, or song above to preview tracks and send lossless 16-bit / 44.1 kHz ALAC straight to your iPod via gamdl.")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -2394,29 +2446,34 @@ private struct TransferQueuePane: View {
                 }.font(.callout)
 
                 Divider()
-                HStack(spacing: 22) {
-                    if let vol = model.ipodVolume {
-                        Toggle("Push to iPod (\(vol.lastPathComponent))", isOn: $model.pushToIPod)
-                            .disabled(model.running)
-                        if model.jobs.contains(where: { $0.state == "Completed" && !$0.convertedFiles.isEmpty }) {
-                            let unpushed = model.unpushedCompletedCount
-                            Button(unpushed > 0 ? "Push Unsynced (\(unpushed))" : "Re-push Completed", action: model.pushCompletedToIPod)
-                                .glassButton(prominent: unpushed > 0)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 16) {
+                        if let vol = model.ipodVolume {
+                            Toggle("Push to iPod (\(vol.lastPathComponent))", isOn: $model.pushToIPod)
                                 .disabled(model.running)
+                            if model.jobs.contains(where: { $0.state == "Completed" && !$0.convertedFiles.isEmpty }) {
+                                let unpushed = model.unpushedCompletedCount
+                                Button(unpushed > 0 ? "Push Unsynced (\(unpushed))" : "Re-push Completed", action: model.pushCompletedToIPod)
+                                    .glassButton(prominent: unpushed > 0)
+                                    .disabled(model.running)
+                            }
+                        } else {
+                            Text("Queue saves automatically—gather or download items anytime, then connect your iPod to push.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                    } else {
-                        Text("Queue saves automatically—gather or download items anytime, then connect your iPod to push.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 12)
-                    Toggle("Sound Check", isOn: $model.autoSoundCheck)
-                        .disabled(model.running)
-                        .help("Compute EBU R128 volume leveling for iPod Sound Check")
-                    Toggle("Overwrite", isOn: $model.overwrite).disabled(model.running)
-                    Toggle("Notify", isOn: Binding(
-                        get: { model.notifications },
-                        set: { v in if v { model.enableNotifications() } else { model.notifications = false } }
-                    ))
+                    HStack(spacing: 20) {
+                        Toggle("Sound Check", isOn: $model.autoSoundCheck)
+                            .disabled(model.running)
+                            .help("Compute EBU R128 volume leveling for iPod Sound Check")
+                        Toggle("Overwrite", isOn: $model.overwrite).disabled(model.running)
+                        Toggle("Notify", isOn: Binding(
+                            get: { model.notifications },
+                            set: { v in if v { model.enableNotifications() } else { model.notifications = false } }
+                        ))
+                        Spacer(minLength: 0)
+                    }
                 }.font(.callout)
             }
             .padding(18)
@@ -2443,7 +2500,9 @@ private struct TransferQueuePane: View {
                                 Button { model.removeJob(job.id) } label: {
                                     Image(systemName: "xmark").frame(width: 24, height: 24)
                                 }
-                                .buttonStyle(.borderless).help("Remove from queue")
+                                .buttonStyle(.borderless)
+                                .help("Remove from queue")
+                                .accessibilityLabel("Remove from queue")
                             }
                         }
                         if ["Downloading", "Inspecting", "Converting", "Syncing iPod"].contains(job.state) {
@@ -2498,7 +2557,10 @@ private struct NotesView: View {
         } else {
             HSplitView {
                 VStack(alignment: .leading, spacing: 0) {
-                    List(model.notes, selection: $model.selectedNoteID) { note in
+                    List(model.notes, selection: Binding(
+                        get: { model.selectedNoteID },
+                        set: { model.requestSelectNote($0) }
+                    )) { note in
                         HStack {
                             Image(systemName: note.name.lowercased().hasPrefix("lyrics/") ? "music.mic" : "doc.plaintext")
                                 .foregroundStyle(note.name.lowercased().hasPrefix("lyrics/") ? Color.accentColor : Color.secondary)
@@ -2507,27 +2569,18 @@ private struct NotesView: View {
                         .padding(.vertical, 2)
                         .tag(note.id)
                     }
-                    .onChange(of: model.selectedNoteID) { _, newID in
-                        if let found = model.notes.first(where: { $0.id == newID }) {
-                            model.draftNoteTitle = found.name
-                            model.draftNoteBody = found.content
-                        }
-                    }
                     Divider()
                     HStack(spacing: 10) {
                         Button("New Note", systemImage: "plus") {
-                            model.selectedNoteID = nil
-                            model.draftNoteTitle = "Untitled Note"
-                            model.draftNoteBody = ""
+                            model.requestNewNote()
                         }.glassButton()
                         Spacer()
                         if let id = model.selectedNoteID, let note = model.notes.first(where: { $0.id == id }) {
                             Button(role: .destructive) {
-                                model.deleteNote(note)
-                                model.selectedNoteID = nil
-                                model.draftNoteTitle = ""; model.draftNoteBody = ""
+                                model.notePendingDelete = note
                             } label: { Image(systemName: "trash") }
                             .glassButton()
+                            .accessibilityLabel("Delete note")
                         }
                     }.padding(12)
                 }.frame(minWidth: 220, idealWidth: 252, maxWidth: 310)
@@ -2588,6 +2641,43 @@ private struct NotesView: View {
                         model.exportPocketLyricsToNotes(for: model.tracks)
                     }.disabled(model.running || model.tracks.isEmpty)
                 }
+            }
+            .alert(
+                "Delete Note?",
+                isPresented: Binding(
+                    get: { model.notePendingDelete != nil },
+                    set: { if !$0 { model.notePendingDelete = nil } }
+                ),
+                presenting: model.notePendingDelete
+            ) { note in
+                Button("Delete", role: .destructive) {
+                    model.notePendingDelete = nil
+                    model.deleteNote(note)
+                    model.selectedNoteID = nil
+                    model.draftNoteTitle = ""
+                    model.draftNoteBody = ""
+                }
+                Button("Cancel", role: .cancel) {
+                    model.notePendingDelete = nil
+                }
+            } message: { note in
+                Text("Delete '\(note.name)' from your iPod?")
+            }
+            .alert(
+                "Discard Unsaved Changes?",
+                isPresented: Binding(
+                    get: { model.pendingNoteSwitchTarget != nil },
+                    set: { if !$0 { model.pendingNoteSwitchTarget = nil } }
+                )
+            ) {
+                Button("Discard Changes", role: .destructive) {
+                    model.confirmDiscardNoteChanges()
+                }
+                Button("Keep Editing", role: .cancel) {
+                    model.pendingNoteSwitchTarget = nil
+                }
+            } message: {
+                Text("You have unsaved edits in the current note.")
             }
         }
     }
