@@ -5,13 +5,15 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --build-system native --disable-sandbox -c release --arch arm64
 APP="$PWD/dist/GrooveDock.app"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+swift -module-cache-path "$PWD/.build/module-cache" scripts/icon.swift "$APP/Contents/Resources/AppIcon.icns"
 cp .build/arm64-apple-macosx/release/GrooveDock "$APP/Contents/MacOS/GrooveDock"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>GrooveDock</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>local.groovedock.app</string>
 <key>CFBundleName</key><string>GrooveDock</string>
 <key>CFBundlePackageType</key><string>APPL</string>

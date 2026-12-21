@@ -6,7 +6,8 @@ struct Job: Identifiable {
     let id = UUID()
     let source: URL
     var state = "Waiting"
-    var progress = 0.0
+    var progress: Double?
+    var status = ""
     var detail = ""
     var output: URL?
     var label: String { source.isFileURL ? source.lastPathComponent : Gamdl.label(for: source) }
@@ -16,15 +17,20 @@ struct Job: Identifiable {
     @Published var running = false
     @Published var message = ""
     @Published var urlInput = ""
+    @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
     @Published var preset: Preset { didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset") } }
     @Published var output: URL { didSet { UserDefaults.standard.set(output.path, forKey: "output") } }
     @Published var notifications: Bool { didSet { UserDefaults.standard.set(notifications, forKey: "notifications") } }
     private var runner: CommandRunner?
     private var stopping = false
+    private var activeObserver: NSObjectProtocol?
     init() {
         preset = Preset(rawValue: UserDefaults.standard.string(forKey: "preset") ?? "") ?? .ipod
         output = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
         notifications = UserDefaults.standard.bool(forKey: "notifications")
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.gamdlAuthenticated = Gamdl.isAuthenticated() }
+        }
     }
     func addFiles() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
@@ -41,17 +47,28 @@ struct Job: Identifiable {
             urlInput = ""; message = ""
         } catch { message = error.localizedDescription }
     }
-    func signInGamdl() {
+    func signInGamdl(again: Bool = false) {
         guard let gamdl = Gamdl.discover() else { message = "Gamdl is not installed. Install it with 'pipx install gamdl'."; return }
-        do { NSWorkspace.shared.open(try Gamdl.authScript(executable: gamdl)); message = "" }
+        do { NSWorkspace.shared.open(try Gamdl.authScript(executable: gamdl, signInAgain: again)); message = "" }
         catch { message = error.localizedDescription }
+    }
+    func logoutGamdl() {
+        guard let gamdl = Gamdl.discover() else { return }
+        Task {
+            _ = try? await CommandRunner().run(gamdl, ["auth", "--logout"])
+            gamdlAuthenticated = Gamdl.isAuthenticated()
+        }
     }
     func chooseOutput() {
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url { output = url }
     }
     func cancel() { stopping = true; runner?.cancel() }
-    func retry() { for i in jobs.indices where ["Failed", "Cancelled"].contains(jobs[i].state) { jobs[i].state = "Waiting"; jobs[i].progress = 0; jobs[i].detail = "" } }
+    func retry() {
+        for i in jobs.indices where ["Failed", "Cancelled"].contains(jobs[i].state) {
+            jobs[i].state = "Waiting"; jobs[i].progress = nil; jobs[i].status = ""; jobs[i].detail = ""
+        }
+    }
     func start() {
         guard !running else { return }
         guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else { message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return }
@@ -70,20 +87,34 @@ struct Job: Identifiable {
                         sources = [jobs[index].source]
                     } else {
                         jobs[index].state = "Downloading"
+                        jobs[index].progress = nil
+                        jobs[index].status = "Starting Gamdl…"
                         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                         let stage = root.appendingPathComponent(".groovedock-gamdl-\(UUID().uuidString)")
                         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
                         stagingDir = stage
+                        let tracker = GamdlProgressTracker()
                         let dl = CommandRunner(); runner = dl
-                        let downloaded = try await dl.run(gamdl!, Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset), environment: Gamdl.environment())
+                        let downloaded = try await dl.run(gamdl!, Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset), environment: Gamdl.environment()) { chunk in
+                            let snap = tracker.ingest(chunk)
+                            Task { @MainActor in
+                                if snap.authenticated { self.gamdlAuthenticated = true }
+                                self.jobs[index].progress = snap.progress
+                                if !snap.status.isEmpty { self.jobs[index].status = snap.status }
+                            }
+                        }
                         guard !stopping else { throw CancellationError() }
-                        guard downloaded.status == 0 else { throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: Gamdl.errorMessage(stdout: downloaded.stdout, stderr: downloaded.stderr)]) }
+                        if downloaded.status != 0 {
+                            gamdlAuthenticated = Gamdl.isAuthenticated()
+                            throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: Gamdl.errorMessage(stdout: downloaded.stdout, stderr: downloaded.stderr)])
+                        }
                         sources = Gamdl.downloadedFiles(in: stage)
                         guard !sources.isEmpty else { throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Gamdl finished without producing audio files."]) }
                     }
                     var outputs = [URL]()
                     for (offset, file) in sources.enumerated() {
                         jobs[index].state = "Inspecting"
+                        jobs[index].status = sources.count > 1 ? "Inspecting \(offset + 1) of \(sources.count) · \(file.lastPathComponent)" : "Inspecting \(file.lastPathComponent)"
                         let worker = CommandRunner(); runner = worker
                         let inspected = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
                         guard !stopping else { throw CancellationError() }
@@ -94,6 +125,8 @@ struct Job: Identifiable {
                         guard !FileManager.default.fileExists(atPath: target.path) else { throw failure("Output already exists. Choose another output folder or rename the existing file. GrooveDock never overwrites files.") }
                         let staging = target.deletingLastPathComponent().appendingPathComponent(".groovedock-\(UUID().uuidString).m4a"); temporary = staging
                         jobs[index].state = "Converting"
+                        jobs[index].progress = Double(offset) / Double(sources.count)
+                        jobs[index].status = sources.count > 1 ? "Converting \(offset + 1) of \(sources.count) · \(target.lastPathComponent)" : "Converting \(target.lastPathComponent)"
                         let total = Double(sources.count), base = Double(offset)
                         let result = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staging, preset: chosenPreset, info: info)) { chunk in
                             Task { @MainActor in
@@ -110,8 +143,12 @@ struct Job: Identifiable {
                         temporary = nil; outputs.append(target); jobs[index].progress = (base + 1) / total
                     }
                     jobs[index].output = outputs.count == 1 ? outputs[0] : outputs.first?.deletingLastPathComponent()
-                    jobs[index].progress = 1; jobs[index].state = "Completed"
+                    jobs[index].progress = 1
+                    jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready" : ""
+                    jobs[index].state = "Completed"
                 } catch {
+                    jobs[index].progress = nil
+                    jobs[index].status = ""
                     jobs[index].state = stopping ? "Cancelled" : "Failed"
                     jobs[index].detail = stopping ? "Cancelled. Existing files were preserved." : error.localizedDescription
                 }
@@ -144,7 +181,16 @@ struct ContentView: View {
                 Image(systemName: "waveform.circle.fill").font(.system(size: 42)).foregroundStyle(.tint)
                 VStack(alignment: .leading) { Text("GrooveDock").font(.largeTitle.bold()); Text("Apple Music & local audio, ready to go.").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Gamdl Sign In…", systemImage: "person.badge.key", action: model.signInGamdl).disabled(model.running)
+                if model.gamdlAuthenticated {
+                    Menu {
+                        Button("Sign In Again…") { model.signInGamdl(again: true) }
+                        Button("Log Out", role: .destructive, action: model.logoutGamdl)
+                    } label: {
+                        Label("Gamdl Signed In", systemImage: "checkmark.circle.fill")
+                    }.disabled(model.running)
+                } else {
+                    Button("Gamdl Sign In…", systemImage: "person.badge.key") { model.signInGamdl() }.disabled(model.running)
+                }
                 Button("Add Audio…", systemImage: "plus", action: model.addFiles).keyboardShortcut("o")
             }
             HStack {
@@ -173,8 +219,11 @@ struct ContentView: View {
                             if let file = job.output { Button("Reveal", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
                             if !model.running { Button { model.jobs.removeAll { $0.id == job.id } } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Remove from queue") }
                         }
-                        if job.state == "Downloading" { ProgressView().progressViewStyle(.linear) }
-                        if job.state == "Converting" { ProgressView(value: job.progress) }
+                        if ["Downloading", "Inspecting", "Converting"].contains(job.state) {
+                            if let value = job.progress { ProgressView(value: value) }
+                            else { ProgressView().progressViewStyle(.linear) }
+                        }
+                        if !job.status.isEmpty { Text(job.status).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                         if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                     }.padding(.vertical, 7)
                 }
