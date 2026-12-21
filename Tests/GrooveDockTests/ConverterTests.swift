@@ -153,5 +153,95 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(String(bytes: dbBytes[0..<4], encoding: .ascii), "mhbd")
         let musicFiles = Gamdl.downloadedFiles(in: fakeIPod.appendingPathComponent("iPod_Control/Music"))
         XCTAssertEqual(musicFiles.count, 2)
+
+        // Verify library reader & SysInfo
+        let devDir = fakeIPod.appendingPathComponent("iPod_Control/Device")
+        try FileManager.default.createDirectory(at: devDir, withIntermediateDirectories: true)
+        try Data("ModelNumStr: M9282\nvisibleBuildID: 0x03118000 (3.1.1)\npszSerialNumber: JQ440000ABC\nBoardHwName: iPod P98\n".utf8)
+            .write(to: devDir.appendingPathComponent("SysInfo"))
+        let devInfo = IPod.deviceInfo(for: fakeIPod)
+        XCTAssertEqual(devInfo.modelNumber, "M9282")
+        XCTAssertEqual(devInfo.firmwareVersion, "3.1.1")
+        XCTAssertEqual(devInfo.serialNumber, "JQ440000ABC")
+
+        let lib1 = try IPod.loadLibrary(from: fakeIPod)
+        XCTAssertEqual(lib1.tracks.count, 2)
+        XCTAssertEqual(lib1.tracks[0].title, "One More Time")
+        XCTAssertEqual(lib1.tracks[0].artist, "Daft Punk")
+        XCTAssertEqual(lib1.tracks[0].year, 2001)
+        XCTAssertEqual(lib1.playlists.count, 1)
+        XCTAssertTrue(lib1.playlists[0].isMaster)
+
+        // Verify playlists create / update / delete
+        let plID = try IPod.createPlaylist(name: "Favorites", trackIDs: [lib1.tracks[0].id], on: fakeIPod)
+        try IPod.updatePlaylistTracks(playlistID: plID, trackIDs: [lib1.tracks[1].id, lib1.tracks[0].id], on: fakeIPod)
+        let libWithPL = try IPod.loadLibrary(from: fakeIPod)
+        let fav = try XCTUnwrap(libWithPL.playlists.first { $0.id == plID })
+        XCTAssertEqual(fav.name, "Favorites")
+        XCTAssertEqual(fav.trackIDs, [lib1.tracks[1].id, lib1.tracks[0].id])
+        try IPod.deletePlaylist(id: plID, on: fakeIPod)
+        XCTAssertEqual((try IPod.loadLibrary(from: fakeIPod)).playlists.count, 1)
+
+        // Verify Play Counts & Click Wheel On-The-Go sync
+        let itunesDir = fakeIPod.appendingPathComponent("iPod_Control/iTunes")
+        var plc = Data("mhdp".utf8)
+        func put32(_ d: inout Data, _ v: UInt32) {
+            d.append(contentsOf: [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)])
+        }
+        put32(&plc, 16); put32(&plc, 16); put32(&plc, 2)
+        put32(&plc, 5); put32(&plc, 3_000_000_000); put32(&plc, 0); put32(&plc, 80)
+        put32(&plc, 0); put32(&plc, 0); put32(&plc, 0); put32(&plc, 0)
+        try plc.write(to: itunesDir.appendingPathComponent("Play Counts"))
+
+        var otg = Data("mhpo".utf8)
+        put32(&otg, 20); put32(&otg, 4); put32(&otg, 2); put32(&otg, 0)
+        put32(&otg, 1); put32(&otg, 0)
+        try otg.write(to: itunesDir.appendingPathComponent("OTGPlaylistInfo"))
+
+        let synced = try IPod.syncPlayCountsAndOTG(on: fakeIPod)
+        XCTAssertEqual(synced.updatedTracks, 1)
+        XCTAssertEqual(synced.savedOTGPlaylists, 1)
+        let libAfterOTG = try IPod.loadLibrary(from: fakeIPod)
+        XCTAssertEqual(libAfterOTG.tracks[0].playCount, 5)
+        XCTAssertEqual(libAfterOTG.tracks[0].stars, 4)
+        let otgPL = try XCTUnwrap(libAfterOTG.playlists.first { $0.name == "On-The-Go 1" })
+        XCTAssertEqual(otgPL.trackIDs, [lib1.tracks[1].id, lib1.tracks[0].id])
+
+        // Verify Extract to Mac
+        let extractDir = root.appendingPathComponent("MacBackup")
+        let extracted = try IPod.extractTracks(libAfterOTG.tracks, to: extractDir)
+        XCTAssertEqual(extracted.copied, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: extractDir.appendingPathComponent("Daft Punk/Discovery/01 One More Time.m4a").path))
+
+        // Verify Health scan, Orphan recovery, Dead pruning & Snapshot restore
+        let snap = try IPod.createSnapshot(on: fakeIPod, label: "test")
+        let f00 = fakeIPod.appendingPathComponent("iPod_Control/Music/F00")
+        try FileManager.default.createDirectory(at: f00, withIntermediateDirectories: true)
+        let orphanFile = f00.appendingPathComponent("ORPHAN1.m4a")
+        _ = try await CommandRunner().run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=550:duration=1", "-c:a", "alac", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16p", "-metadata", "artist=Daft Punk", "-metadata", "album=Discovery", "-metadata", "title=Harder Better", orphanFile.path])
+        if let deadURL = libAfterOTG.tracks[1].fileURL { try FileManager.default.removeItem(at: deadURL) }
+
+        let unhealthy = try IPod.scanHealth(on: fakeIPod)
+        XCTAssertFalse(unhealthy.isHealthy)
+        XCTAssertEqual(unhealthy.missingTrackIDs, [libAfterOTG.tracks[1].id])
+        XCTAssertEqual(unhealthy.orphanedFiles.map(\.lastPathComponent), ["ORPHAN1.m4a"])
+
+        let orphanInfo = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", orphanFile.path]).stdout)
+        let repaired = try IPod.repairDatabase(on: fakeIPod, orphanInfos: [(orphanFile, orphanInfo)])
+        XCTAssertEqual(repaired.prunedDead, 1)
+        XCTAssertEqual(repaired.recoveredOrphans, 1)
+        XCTAssertTrue(try IPod.scanHealth(on: fakeIPod).isHealthy)
+
+        // Delete track & restore snapshot
+        _ = try IPod.deleteTracks(ids: [libAfterOTG.tracks[0].id], from: fakeIPod)
+        XCTAssertEqual((try IPod.loadLibrary(from: fakeIPod)).tracks.count, 1)
+        try IPod.restoreSnapshot(snap, on: fakeIPod)
+        XCTAssertEqual((try IPod.loadLibrary(from: fakeIPod)).tracks.count, 2)
+
+        // Verify 4th-gen Notes manager
+        let note = try IPod.saveNote(title: "Setlist", content: "1. One More Time\n2. Aerodynamic", on: fakeIPod)
+        XCTAssertEqual(IPod.listNotes(on: fakeIPod).map(\.name), ["Setlist"])
+        try IPod.deleteNote(note)
+        XCTAssertTrue(IPod.listNotes(on: fakeIPod).isEmpty)
     }
 }

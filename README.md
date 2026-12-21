@@ -1,23 +1,24 @@
 # GrooveDock
 
-Native SwiftUI macOS 14+ app for Apple Silicon. Downloads Apple Music links via your installed `gamdl` and converts local or downloaded audio using your installed `ffmpeg` and `ffprobe`.
+Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio converter for Apple Silicon. Built for stock-firmware Click Wheel iPods (including the 4th-gen monochrome iPod) with direct binary `iTunesDB` management, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion.
 
-## Use
+## Features
 
-Open `dist/GrooveDock.app`, choose an output folder, paste Apple Music URLs or add local audio files, choose a preset, and select Convert Queue. Use **Gamdl Sign In…** once to authenticate `gamdl auth` in Terminal. The iPod preset produces stereo ALAC at 16-bit / 44.1 kHz.
+- **iPod Overview, Diagnostics & Repair:** Auto-detects mounted stock iPods (`iPod_Control`), reads hardware/firmware details (`SysInfo`) and storage usage, merges Click Wheel **Play Counts / Ratings** and **On-The-Go** playlists into `iTunesDB`, recovers orphaned files in `iPod_Control/Music`, prunes missing-file entries, audits/converts incompatible 24-bit or >44.1 kHz tracks in-place, and manages timestamped `iTunesDB` snapshots.
+- **Music Library:** Browse, search, sort, and preview-play songs directly off the iPod; delete tracks cleanly from both `iTunesDB` and disk; or **extract music off the iPod back onto your Mac** into organized `Artist/Album/01 Title.m4a` folders.
+- **Playlists:** View the Master Library and playlists, create/delete playlists, add or remove songs, and extract playlists to your Mac.
+- **Add & Download (`gamdl` + Local Audio):** Paste Apple Music URLs (using your installed `gamdl` with Terminal authentication) or add local DRM-free files/folders, convert to 4G-compatible stereo **ALAC 16-bit / 44.1 kHz** (or original ALAC / AAC 256 kbps), and automatically push to your iPod. Also supports **Push Files…** to transfer already-downloaded folders directly.
+- **Notes (`/Notes`):** Create, edit, and delete plain-text notes readable on 4th-gen monochrome iPod screens (with 4 KB firmware limit indicator).
 
-When a classic iPod (such as a 4th-gen monochrome iPod running stock firmware) is mounted, GrooveDock detects `iPod_Control` automatically. Enable **Push to iPod** to copy converted tracks into `iPod_Control/Music/Fxx` and append them non-destructively to `iPod_Control/iTunes/iTunesDB` (creating a `iTunesDB.groovedock.bak` backup first), use **Push Files…** to transfer already-downloaded files or folders directly (auto-converting any incompatible 24-bit / >44.1 kHz tracks), or enable **Overwrite existing files** to replace previously downloaded/synced tracks.
+## Requirements
 
-Queued jobs run sequentially. Cancel stops the active job and leaves waiting jobs queued. Retry Failed requeues failed and cancelled jobs. Completed outputs can be revealed in Finder. Preferences persist through UserDefaults. Unless **Overwrite existing files** is enabled, existing destinations are preserved and reused; temporary outputs are removed after errors or cancellation. Source files are never modified.
+`ffmpeg`, `ffprobe`, and `gamdl` are discovered automatically in Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx, and `PATH`. They remain external CLI tools and are not bundled inside `GrooveDock.app`.
 
-Artist / Album folders derive from embedded tags; filenames include available disc and track numbers. Metadata is copied and common audio tags explicitly mapped; attached artwork is stream-copied. Unusual artwork formats unsupported by M4A may cause a conversion error rather than silently dropping the artwork. Unknown tags may not be representable in M4A.
+## Build and Test
 
-FFmpeg, ffprobe, and gamdl are discovered in Homebrew locations, `~/.local/bin`, pipx, and PATH. They remain external requirements; this app bundle contains the application executable, not FFmpeg or gamdl. Notifications require macOS permission. The bundle is locally ad-hoc signed, not notarized for public distribution.
+Run `./scripts/build.sh` to build and ad-hoc sign `dist/GrooveDock.app`. Run `./scripts/test.sh` to execute the automated test suite covering FFmpeg conversion, `gamdl` progress/URL handling, binary `iTunesDB` read/write, playlists, On-The-Go/Play Counts sync, orphan repair, extraction, snapshots, and notes:
 
-## Build and test
-
-Run `./scripts/build.sh` to produce the app. Tests generate temporary synthetic audio and verify the actual FFmpeg output, metadata, cancellation, and overwrite protection:
-
-```
+```zsh
 ./scripts/test.sh
+./scripts/build.sh
 ```
