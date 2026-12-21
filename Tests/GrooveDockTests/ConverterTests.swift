@@ -78,6 +78,7 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let ipodArgs = Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod)
         XCTAssertTrue(ipodArgs.contains("alac-lossless,alac,aac"))
         XCTAssertTrue(ipodArgs.contains("--no-overwrite"))
+        XCTAssertTrue(Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod, overwrite: true).contains("--overwrite"))
         let aacArgs = Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .aac)
         XCTAssertTrue(aacArgs.contains("aac,aac-web"))
 
@@ -129,14 +130,20 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
 
         let info1 = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", track1.path]).stdout)
         let info2 = try MediaInfo.parse(try await CommandRunner().run(ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", track2.path]).stdout)
+        XCTAssertTrue(info1.isIPodCompatible)
+        XCTAssertFalse(MediaInfo(duration: 1, tags: [:], artwork: false, sampleRate: 96000, bitsPerSample: 24, channels: 2, codec: "alac").isIPodCompatible)
+        XCTAssertTrue(Conversion.arguments(source: track1, output: track2, preset: .ipod, info: info1, overwrite: true).contains("-y"))
 
         XCTAssertFalse(IPod.isIPodVolume(fakeIPod))
         let firstSync = try IPod.push(files: [(track1, info1)], to: fakeIPod, initializeIfNeeded: true)
         XCTAssertTrue(IPod.isIPodVolume(fakeIPod))
-        XCTAssertEqual(firstSync, IPodSyncResult(added: 1, skipped: 0, totalTracks: 1))
+        XCTAssertEqual(firstSync, IPodSyncResult(added: 1, overwritten: 0, skipped: 0, totalTracks: 1))
 
         let secondSync = try IPod.push(files: [(track1, info1), (track2, info2)], to: fakeIPod)
-        XCTAssertEqual(secondSync, IPodSyncResult(added: 1, skipped: 1, totalTracks: 2))
+        XCTAssertEqual(secondSync, IPodSyncResult(added: 1, overwritten: 0, skipped: 1, totalTracks: 2))
+
+        let overwriteSync = try IPod.push(files: [(track1, info1)], to: fakeIPod, overwrite: true)
+        XCTAssertEqual(overwriteSync, IPodSyncResult(added: 0, overwritten: 1, skipped: 0, totalTracks: 2))
 
         let dbURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB")
         let bakURL = fakeIPod.appendingPathComponent("iPod_Control/iTunes/iTunesDB.groovedock.bak")

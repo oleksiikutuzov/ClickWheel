@@ -68,7 +68,17 @@ struct MediaInfo {
     var artwork: Bool
     var sampleRate = 44100
     var bitrateKbps = 256
+    var bitsPerSample = 16
+    var channels = 2
     var codec = "alac"
+    var isIPodCompatible: Bool {
+        switch codec {
+        case "alac": return sampleRate <= 44100 && bitsPerSample <= 16 && channels <= 2
+        case "aac": return sampleRate <= 48000 && channels <= 2
+        case "mp3", "pcm_s16le", "pcm_s16be": return sampleRate <= 48000 && channels <= 2
+        default: return false
+        }
+    }
     static func parse(_ text: String) throws -> MediaInfo {
         let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] ?? [:]
         let format = object["format"] as? [String: Any] ?? [:]
@@ -81,8 +91,10 @@ struct MediaInfo {
         for (key, value) in format["tags"] as? [String: String] ?? [:] { tags[key.lowercased()] = value }
         let srate = Int(audio["sample_rate"] as? String ?? "44100") ?? 44100
         let bps = Int(format["bit_rate"] as? String ?? audio["bit_rate"] as? String ?? "256000") ?? 256000
+        let bits = Int(audio["bits_per_raw_sample"] as? String ?? "") ?? (audio["bits_per_sample"] as? Int) ?? 16
+        let ch = audio["channels"] as? Int ?? 2
         let codec = (audio["codec_name"] as? String ?? "alac").lowercased()
-        return MediaInfo(duration: Double(format["duration"] as? String ?? "0") ?? 0, tags: tags, artwork: streams.contains { ($0["disposition"] as? [String: Int])?["attached_pic"] == 1 }, sampleRate: srate, bitrateKbps: max(1, bps / 1000), codec: codec)
+        return MediaInfo(duration: Double(format["duration"] as? String ?? "0") ?? 0, tags: tags, artwork: streams.contains { ($0["disposition"] as? [String: Int])?["attached_pic"] == 1 }, sampleRate: srate, bitrateKbps: max(1, bps / 1000), bitsPerSample: bits, channels: ch, codec: codec)
     }
 }
 enum Conversion {
@@ -105,8 +117,8 @@ enum Conversion {
         let prefix = (disc.map { String(format: "%02d-", $0) } ?? "") + (track.map { String(format: "%02d ", $0) } ?? "")
         return root.appendingPathComponent(artist).appendingPathComponent(album).appendingPathComponent(prefix + component(info.tags["title"] ?? source.deletingPathExtension().lastPathComponent) + ".m4a")
     }
-    static func arguments(source: URL, output: URL, preset: Preset, info: MediaInfo) -> [String] {
-        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", source.path, "-map", "0:a:0", "-map_metadata", "0"]
+    static func arguments(source: URL, output: URL, preset: Preset, info: MediaInfo, overwrite: Bool = false) -> [String] {
+        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", overwrite ? "-y" : "-n", "-i", source.path, "-map", "0:a:0", "-map_metadata", "0"]
         args += preset.arguments
         if info.artwork { args += ["-map", "0:v?", "-c:v", "copy", "-disposition:v", "attached_pic"] }
         for key in ["title", "artist", "album", "album_artist", "track", "disc", "date", "genre", "composer"] {

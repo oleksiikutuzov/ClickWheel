@@ -145,14 +145,14 @@ enum Gamdl {
         return url.absoluteString
     }
 
-    static func arguments(url: URL, outputDir: URL, preset: Preset) -> [String] {
+    static func arguments(url: URL, outputDir: URL, preset: Preset, overwrite: Bool = false) -> [String] {
         let codecs = preset == .aac ? "aac,aac-web" : "alac-lossless,alac,aac"
         return [
             "rip",
             "--output-dir", outputDir.path,
             "--song-codec-priority", codecs,
             "--artist-auto-select", "main-albums",
-            "--no-overwrite", "--no-tracebacks",
+            overwrite ? "--overwrite" : "--no-overwrite", "--no-tracebacks",
             "--no-database", "--no-lyrics-file", "--no-save-cover", "--no-save-playlist",
             "--", url.absoluteString
         ]

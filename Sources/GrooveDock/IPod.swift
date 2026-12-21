@@ -2,6 +2,7 @@ import Foundation
 
 struct IPodSyncResult: Equatable, Sendable {
     var added: Int
+    var overwritten: Int = 0
     var skipped: Int
     var totalTracks: Int
 }
@@ -25,6 +26,7 @@ enum IPod {
         files: [(url: URL, info: MediaInfo)],
         to volumeURL: URL,
         initializeIfNeeded: Bool = false,
+        overwrite: Bool = false,
         progress: @Sendable (Int, Int, String) -> Void = { _, _, _ in }
     ) throws -> IPodSyncResult {
         let fm = FileManager.default
@@ -60,6 +62,7 @@ enum IPod {
 
         var parsed = try parseDatabase(originalData)
         var added = 0
+        var overwritten = 0
         var skipped = 0
         var newMhits = Data()
         var newMhips = Data()
@@ -76,9 +79,34 @@ enum IPod {
                 let dedupKey = "\(artist.lowercased())|\(album.lowercased())|\(title.lowercased())"
 
                 progress(idx, files.count, title)
-                if parsed.trackKeys.contains(dedupKey) {
-                    skipped += 1
-                    continue
+                if let existing = parsed.tracks[dedupKey] {
+                    if !overwrite {
+                        skipped += 1
+                        continue
+                    }
+                    if let existingFile = resolveIPodPath(existing.ipodPath, volumeURL: volumeURL),
+                       existing.sectionIndex < parsed.sections.count {
+                        try fm.createDirectory(at: existingFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        let staging = existingFile.deletingLastPathComponent().appendingPathComponent(".gd-\(UUID().uuidString).tmp")
+                        try fm.copyItem(at: entry.url, to: staging)
+                        syncFile(at: staging)
+                        if fm.fileExists(atPath: existingFile.path) {
+                            _ = try fm.replaceItemAt(existingFile, withItemAt: staging)
+                        } else {
+                            try fm.moveItem(at: staging, to: existingFile)
+                        }
+                        let attrs = try fm.attributesOfItem(atPath: existingFile.path)
+                        let fileSize = UInt32(clamping: (attrs[.size] as? NSNumber)?.uint64Value ?? 0)
+                        patchExistingMhit(
+                            in: &parsed.sections[existing.sectionIndex],
+                            at: existing.mhitOffset,
+                            info: entry.info,
+                            fileSize: fileSize,
+                            macNow: macNow
+                        )
+                        overwritten += 1
+                        continue
+                    }
                 }
 
                 parsed.maxTrackID += 1
@@ -115,11 +143,15 @@ enum IPod {
                     position: UInt32(parsed.songCount + added + 1),
                     macNow: macNow
                 ))
-                parsed.trackKeys.insert(dedupKey)
+                if let secIdx = parsed.trackSectionIndex {
+                    let offsetInSec = parsed.sections[secIdx].count + newMhits.count - Int(newMhits.readUInt32LE(at: 8))
+                    _ = offsetInSec
+                }
+                parsed.tracks[dedupKey] = ExistingTrack(sectionIndex: -1, mhitOffset: 0, ipodPath: ipodPath)
                 added += 1
             }
 
-            if added > 0 {
+            if added > 0 || overwritten > 0 {
                 let updatedData = try spliceDatabase(parsed: parsed, addedCount: added, newMhits: newMhits, newMhips: newMhips)
                 if hadExistingDB {
                     let backupURL = itunesDir.appendingPathComponent("iTunesDB.groovedock.bak")
@@ -142,18 +174,25 @@ enum IPod {
         }
 
         progress(files.count, files.count, "Done")
-        return IPodSyncResult(added: added, skipped: skipped, totalTracks: parsed.songCount + added)
+        return IPodSyncResult(added: added, overwritten: overwritten, skipped: skipped, totalTracks: parsed.songCount + added)
     }
 
     // MARK: - iTunesDB Parser & Splicer
 
+    private struct ExistingTrack {
+        var sectionIndex: Int
+        var mhitOffset: Int
+        var ipodPath: String
+    }
+
     private struct ParsedDatabase {
         var mhbdHeader: Data
         var sections: [Data]
+        var trackSectionIndex: Int?
         var songCount: Int
         var maxTrackID: UInt32
         var maxPlaylistOrderID: UInt32
-        var trackKeys: Set<String>
+        var tracks: [String: ExistingTrack]
     }
 
     private static func parseDatabase(_ data: Data) throws -> ParsedDatabase {
@@ -167,13 +206,14 @@ enum IPod {
         }
 
         var sections = [Data]()
+        var trackSecIdx: Int?
         var cursor = headerLen
         var songCount = 0
         var maxTrackID: UInt32 = 100
         var maxOrderID: UInt32 = 1000
-        var trackKeys = Set<String>()
+        var tracks = [String: ExistingTrack]()
 
-        for _ in 0..<sectionCount {
+        for secIndex in 0..<sectionCount {
             guard cursor + 16 <= data.count, data.readASCII(at: cursor) == "mhsd" else {
                 throw ipodError("Unexpected section while reading iTunesDB.")
             }
@@ -185,10 +225,11 @@ enum IPod {
             }
             let slice = Data(data[cursor ..< cursor + secTotalLen])
             if secType == 1 {
-                let stats = try scanTrackSection(slice, headerLen: secHeaderLen)
+                trackSecIdx = secIndex
+                let stats = try scanTrackSection(slice, headerLen: secHeaderLen, sectionIndex: secIndex)
                 songCount = stats.count
                 maxTrackID = max(maxTrackID, stats.maxID)
-                trackKeys.formUnion(stats.keys)
+                for (k, v) in stats.tracks { tracks[k] = v }
             } else if secType == 2 || secType == 3 {
                 maxOrderID = max(maxOrderID, scanPlaylistMaxOrderID(slice, headerLen: secHeaderLen))
             }
@@ -199,14 +240,15 @@ enum IPod {
         return ParsedDatabase(
             mhbdHeader: Data(data[0..<headerLen]),
             sections: sections,
+            trackSectionIndex: trackSecIdx,
             songCount: songCount,
             maxTrackID: maxTrackID,
             maxPlaylistOrderID: maxOrderID,
-            trackKeys: trackKeys
+            tracks: tracks
         )
     }
 
-    private static func scanTrackSection(_ section: Data, headerLen: Int) throws -> (count: Int, maxID: UInt32, keys: Set<String>) {
+    private static func scanTrackSection(_ section: Data, headerLen: Int, sectionIndex: Int) throws -> (count: Int, maxID: UInt32, tracks: [String: ExistingTrack]) {
         guard headerLen + 12 <= section.count, section.readASCII(at: headerLen) == "mhlt" else {
             throw ipodError("Missing mhlt track list in iTunesDB.")
         }
@@ -214,7 +256,7 @@ enum IPod {
         let count = Int(section.readUInt32LE(at: headerLen + 8))
         var pos = headerLen + mhltHeaderLen
         var maxID: UInt32 = 0
-        var keys = Set<String>()
+        var tracks = [String: ExistingTrack]()
 
         for _ in 0..<count {
             guard pos + 20 <= section.count, section.readASCII(at: pos) == "mhit" else {
@@ -229,7 +271,7 @@ enum IPod {
             }
             maxID = max(maxID, trackID)
 
-            var title = "", artist = "", album = ""
+            var title = "", artist = "", album = "", ipodPath = ""
             var mPos = pos + mhitHeader
             for _ in 0..<mhodCount {
                 guard mPos + 16 <= pos + mhitTotal, section.readASCII(at: mPos) == "mhod" else { break }
@@ -237,7 +279,7 @@ enum IPod {
                 let mTotal = Int(section.readUInt32LE(at: mPos + 8))
                 let mType = Int(section.readUInt16LE(at: mPos + 12))
                 guard mHeader >= 24, mTotal >= mHeader, mPos + mTotal <= pos + mhitTotal else { break }
-                if [1, 3, 4].contains(mType), mTotal >= mHeader + 16 {
+                if [1, 2, 3, 4].contains(mType), mTotal >= mHeader + 16 {
                     let sLen = Int(section.readUInt32LE(at: mPos + mHeader + 4))
                     let enc = section.readUInt32LE(at: mPos + mHeader + 8)
                     let strStart = mPos + mHeader + 16
@@ -245,6 +287,7 @@ enum IPod {
                         let strBytes = section[strStart ..< (strStart + sLen)]
                         let decoded = decodeMhodString(strBytes, encoding: enc)
                         if mType == 1 { title = decoded }
+                        else if mType == 2 { ipodPath = decoded }
                         else if mType == 3 { album = decoded }
                         else if mType == 4 { artist = decoded }
                     }
@@ -254,11 +297,11 @@ enum IPod {
             if !title.isEmpty {
                 let a = artist.isEmpty ? "unknown artist" : artist.lowercased()
                 let b = album.isEmpty ? "unknown album" : album.lowercased()
-                keys.insert("\(a)|\(b)|\(title.lowercased())")
+                tracks["\(a)|\(b)|\(title.lowercased())"] = ExistingTrack(sectionIndex: sectionIndex, mhitOffset: pos, ipodPath: ipodPath)
             }
             pos += mhitTotal
         }
-        return (count, maxID, keys)
+        return (count, maxID, tracks)
     }
 
     private static func scanPlaylistMaxOrderID(_ section: Data, headerLen: Int) -> UInt32 {
@@ -616,6 +659,36 @@ enum IPod {
         return children.first { $0.lastPathComponent.caseInsensitiveCompare(target) == .orderedSame }
     }
 
+    private static func resolveIPodPath(_ ipodPath: String, volumeURL: URL) -> URL? {
+        let components = ipodPath.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+        guard components.count >= 2 else { return nil }
+        var current = volumeURL
+        for (idx, part) in components.enumerated() {
+            if idx < components.count - 1, let match = resolveCaseInsensitiveChild(in: current, named: part) {
+                current = match
+            } else {
+                current = current.appendingPathComponent(part)
+            }
+        }
+        return current
+    }
+
+    private static func patchExistingMhit(in section: inout Data, at pos: Int, info: MediaInfo, fileSize: UInt32, macNow: UInt32) {
+        guard pos + 64 <= section.count, section.readASCII(at: pos) == "mhit" else { return }
+        let headerLen = Int(section.readUInt32LE(at: pos + 4))
+        let durationMs = UInt32(clamping: Int(round(max(0, info.duration) * 1000)))
+        let srate = UInt16(clamping: info.sampleRate > 0 ? info.sampleRate : 44100)
+        section.writeUInt32LE(macNow, at: pos + 32)
+        section.writeUInt32LE(fileSize, at: pos + 36)
+        section.writeUInt32LE(durationMs, at: pos + 40)
+        section.writeUInt32LE(UInt32(clamping: max(1, info.bitrateKbps)), at: pos + 56)
+        section.writeUInt16LE(srate, at: pos + 62)
+        if headerLen >= 196, pos + 196 <= section.count {
+            let sampleCount = UInt64(max(0, round(info.duration * Double(srate))))
+            section.writeUInt64LE(sampleCount, at: pos + 188)
+        }
+    }
+
     private static func decodeMhodString(_ bytes: Data.SubSequence, encoding: UInt32) -> String {
         if encoding == 2 {
             return String(decoding: bytes, as: UTF8.self)
@@ -658,11 +731,19 @@ private extension Data {
             | (UInt32(self[offset + 2]) << 16)
             | (UInt32(self[offset + 3]) << 24)
     }
+    mutating func writeUInt16LE(_ value: UInt16, at offset: Int) {
+        self[offset] = UInt8(truncatingIfNeeded: value)
+        self[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
+    }
     mutating func writeUInt32LE(_ value: UInt32, at offset: Int) {
         self[offset] = UInt8(truncatingIfNeeded: value)
         self[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
         self[offset + 2] = UInt8(truncatingIfNeeded: value >> 16)
         self[offset + 3] = UInt8(truncatingIfNeeded: value >> 24)
+    }
+    mutating func writeUInt64LE(_ value: UInt64, at offset: Int) {
+        writeUInt32LE(UInt32(truncatingIfNeeded: value), at: offset)
+        writeUInt32LE(UInt32(truncatingIfNeeded: value >> 32), at: offset + 4)
     }
     mutating func appendASCII(_ string: String) {
         append(contentsOf: string.utf8)

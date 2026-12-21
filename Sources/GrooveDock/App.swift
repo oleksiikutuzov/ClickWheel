@@ -22,6 +22,7 @@ struct Job: Identifiable {
     @Published var gamdlAuthenticated = Gamdl.isAuthenticated()
     @Published var ipodVolume: URL?
     @Published var pushToIPod: Bool { didSet { UserDefaults.standard.set(pushToIPod, forKey: "pushToIPod") } }
+    @Published var overwrite: Bool { didSet { UserDefaults.standard.set(overwrite, forKey: "overwrite") } }
     @Published var preset: Preset { didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset") } }
     @Published var output: URL { didSet { UserDefaults.standard.set(output.path, forKey: "output") } }
     @Published var notifications: Bool { didSet { UserDefaults.standard.set(notifications, forKey: "notifications") } }
@@ -33,6 +34,7 @@ struct Job: Identifiable {
         output = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
         notifications = UserDefaults.standard.bool(forKey: "notifications")
         pushToIPod = UserDefaults.standard.bool(forKey: "pushToIPod")
+        overwrite = UserDefaults.standard.bool(forKey: "overwrite")
         refreshIPod()
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.gamdlAuthenticated = Gamdl.isAuthenticated(); self?.refreshIPod() }
@@ -75,46 +77,103 @@ struct Job: Identifiable {
             infoBanner = "Safely ejected \(vol.lastPathComponent)."
         } catch { message = error.localizedDescription }
     }
+    func pushExistingFilesToIPod() {
+        guard !running else { return }
+        guard let vol = ipodVolume else { message = "Connect or select your iPod first."; return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        if FileManager.default.fileExists(atPath: output.path) { panel.directoryURL = output }
+        panel.message = "Choose already-downloaded audio files or folders to push to \(vol.lastPathComponent)"
+        guard panel.runModal() == .OK else { return }
+        let selected = expandAudioURLs(panel.urls)
+        guard !selected.isEmpty else { message = "No supported audio files found in selection."; return }
+        pushURLsToIPod(selected, volume: vol)
+    }
     func pushCompletedToIPod() {
         guard !running else { return }
         guard let vol = ipodVolume else { message = "Connect or select your iPod first."; return }
-        guard let probe = Conversion.discover("ffprobe") else { message = "ffprobe is required to inspect tracks."; return }
         let files = jobs.filter { $0.state == "Completed" }.flatMap(\.convertedFiles).filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !files.isEmpty else { message = "No completed tracks available to push."; return }
-        running = true; stopping = false; message = ""; infoBanner = "Inspecting \(files.count) track\(files.count == 1 ? "" : "s") for \(vol.lastPathComponent)…"
+        pushURLsToIPod(files, volume: vol)
+    }
+    private func pushURLsToIPod(_ files: [URL], volume vol: URL) {
+        guard let ffmpeg = Conversion.discover("ffmpeg"), let probe = Conversion.discover("ffprobe") else {
+            message = "FFmpeg and ffprobe are required. Install FFmpeg with Homebrew, then try again."; return
+        }
+        let allowOverwrite = overwrite
+        running = true; stopping = false; message = ""; infoBanner = "Preparing \(files.count) track\(files.count == 1 ? "" : "s") for \(vol.lastPathComponent)…"
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("groovedock-ipod-\(UUID().uuidString)")
         Task {
+            defer { try? FileManager.default.removeItem(at: tempDir) }
             do {
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                 var prepared = [(url: URL, info: MediaInfo)]()
-                for file in files {
-                    let res = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
+                for (i, file) in files.enumerated() {
+                    guard !stopping else { throw CancellationError() }
+                    let worker = CommandRunner(); runner = worker
+                    let res = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file.path])
                     guard res.status == 0 else { throw failure(res.stderr) }
-                    prepared.append((file, try MediaInfo.parse(res.stdout)))
+                    let info = try MediaInfo.parse(res.stdout)
+                    if info.isIPodCompatible {
+                        prepared.append((file, info))
+                    } else {
+                        infoBanner = "Converting \(i + 1)/\(files.count) to 16-bit / 44.1 kHz ALAC · \(file.lastPathComponent)"
+                        let staged = tempDir.appendingPathComponent("\(i).m4a")
+                        let conv = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staged, preset: .ipod, info: info, overwrite: true))
+                        guard conv.status == 0 else { throw failure(conv.stderr) }
+                        let reProbed = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
+                        let convertedInfo = (reProbed.status == 0 ? try? MediaInfo.parse(reProbed.stdout) : nil) ?? info
+                        prepared.append((staged, convertedInfo))
+                    }
                 }
-                let result = try await syncTracksToIPod(prepared, volume: vol) { done, total, title in
+                let result = try await syncTracksToIPod(prepared, volume: vol, overwrite: allowOverwrite) { done, total, title in
                     Task { @MainActor in self.infoBanner = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)" }
                 }
-                infoBanner = "iPod \(vol.lastPathComponent): \(result.added) added, \(result.skipped) already present (\(result.totalTracks) total)."
+                infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: result)
             } catch {
-                infoBanner = ""
-                message = error.localizedDescription
+                infoBanner = stopping ? "iPod transfer cancelled." : ""
+                if !stopping { message = error.localizedDescription }
             }
-            running = false
+            runner = nil; running = false
         }
+    }
+    private func formatIPodSummary(volumeName: String, result: IPodSyncResult) -> String {
+        var parts = ["\(result.added) added"]
+        if result.overwritten > 0 { parts.append("\(result.overwritten) overwritten") }
+        if result.skipped > 0 { parts.append("\(result.skipped) already on iPod") }
+        return "\(volumeName): \(parts.joined(separator: ", ")) (\(result.totalTracks) total)."
     }
     private nonisolated func syncTracksToIPod(
         _ items: [(url: URL, info: MediaInfo)],
         volume: URL,
+        overwrite: Bool,
         progress: @escaping @Sendable (Int, Int, String) -> Void
     ) async throws -> IPodSyncResult {
         try await Task.detached(priority: .userInitiated) {
-            try IPod.push(files: items, to: volume, progress: progress)
+            try IPod.push(files: items, to: volume, overwrite: overwrite, progress: progress)
         }.value
     }
+    private func expandAudioURLs(_ urls: [URL]) -> [URL] {
+        var result = [URL]()
+        for url in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                for child in Gamdl.downloadedFiles(in: url) where !result.contains(child) { result.append(child) }
+            } else if !result.contains(url) {
+                result.append(url)
+            }
+        }
+        return result
+    }
     func addFiles() {
-        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
-        panel.message = "Choose local DRM-free audio files"
+        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = true
+        panel.message = "Choose local DRM-free audio files or folders"
         if panel.runModal() == .OK {
-            for url in panel.urls where !jobs.contains(where: { $0.source == url && $0.state == "Waiting" }) { jobs.append(Job(source: url)) }
+            for url in expandAudioURLs(panel.urls) where !jobs.contains(where: { $0.source == url && $0.state == "Waiting" }) {
+                jobs.append(Job(source: url))
+            }
         }
     }
     func addURL() {
@@ -156,7 +215,7 @@ struct Job: Identifiable {
         let targetIPod = pushToIPod ? ipodVolume : nil
         if pushToIPod && targetIPod == nil { message = "Connect your iPod or turn off 'Push to iPod' before starting."; return }
         running = true; stopping = false; message = ""; infoBanner = ""
-        let chosenPreset = preset, root = output
+        let chosenPreset = preset, root = output, allowOverwrite = overwrite
         Task {
             while !stopping, let index = jobs.firstIndex(where: { $0.state == "Waiting" }) {
                 var stagingDir: URL?
@@ -175,7 +234,7 @@ struct Job: Identifiable {
                         stagingDir = stage
                         let tracker = GamdlProgressTracker()
                         let dl = CommandRunner(); runner = dl
-                        let downloaded = try await dl.run(gamdl!, Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset), environment: Gamdl.environment()) { chunk in
+                        let downloaded = try await dl.run(gamdl!, Gamdl.arguments(url: jobs[index].source, outputDir: stage, preset: chosenPreset, overwrite: allowOverwrite), environment: Gamdl.environment()) { chunk in
                             let snap = tracker.ingest(chunk)
                             Task { @MainActor in
                                 if snap.authenticated { self.gamdlAuthenticated = true }
@@ -193,6 +252,7 @@ struct Job: Identifiable {
                     }
                     var outputs = [URL]()
                     var convertedInfos = [(url: URL, info: MediaInfo)]()
+                    var reusedExisting = 0
                     for (offset, file) in sources.enumerated() {
                         jobs[index].state = "Inspecting"
                         jobs[index].status = sources.count > 1 ? "Inspecting \(offset + 1) of \(sources.count) · \(file.lastPathComponent)" : "Inspecting \(file.lastPathComponent)"
@@ -203,13 +263,22 @@ struct Job: Identifiable {
                         let info = try MediaInfo.parse(inspected.stdout)
                         let target = Conversion.destination(root: root, source: file, info: info)
                         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        guard !FileManager.default.fileExists(atPath: target.path) else { throw failure("Output already exists. Choose another output folder or rename the existing file. GrooveDock never overwrites files.") }
+                        let targetExists = FileManager.default.fileExists(atPath: target.path)
+                        if targetExists && !allowOverwrite {
+                            reusedExisting += 1
+                            outputs.append(target)
+                            let existingProbe = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
+                            let existingInfo = (existingProbe.status == 0 ? try? MediaInfo.parse(existingProbe.stdout) : nil) ?? info
+                            convertedInfos.append((target, existingInfo))
+                            jobs[index].progress = Double(offset + 1) / Double(sources.count)
+                            continue
+                        }
                         let staging = target.deletingLastPathComponent().appendingPathComponent(".groovedock-\(UUID().uuidString).m4a"); temporary = staging
                         jobs[index].state = "Converting"
                         jobs[index].progress = Double(offset) / Double(sources.count)
                         jobs[index].status = sources.count > 1 ? "Converting \(offset + 1) of \(sources.count) · \(target.lastPathComponent)" : "Converting \(target.lastPathComponent)"
                         let total = Double(sources.count), base = Double(offset)
-                        let result = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staging, preset: chosenPreset, info: info)) { chunk in
+                        let result = try await worker.run(ffmpeg, Conversion.arguments(source: file, output: staging, preset: chosenPreset, info: info, overwrite: true)) { chunk in
                             Task { @MainActor in
                                 for line in chunk.components(separatedBy: .newlines) where line.hasPrefix("out_time_us=") {
                                     if let microseconds = Double(line.dropFirst(12)), info.duration > 0 {
@@ -220,7 +289,11 @@ struct Job: Identifiable {
                         }
                         guard !stopping else { throw CancellationError() }
                         guard result.status == 0 else { throw failure(result.stderr) }
-                        try FileManager.default.moveItem(at: staging, to: target)
+                        if FileManager.default.fileExists(atPath: target.path) {
+                            _ = try FileManager.default.replaceItemAt(target, withItemAt: staging)
+                        } else {
+                            try FileManager.default.moveItem(at: staging, to: target)
+                        }
                         temporary = nil; outputs.append(target)
                         let finalProbe = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", target.path])
                         let finalInfo = (finalProbe.status == 0 ? try? MediaInfo.parse(finalProbe.stdout) : nil) ?? info
@@ -231,13 +304,17 @@ struct Job: Identifiable {
                     jobs[index].output = outputs.count == 1 ? outputs[0] : outputs.first?.deletingLastPathComponent()
                     if let vol = targetIPod {
                         jobs[index].state = "Syncing iPod"
-                        let syncRes = try await syncTracksToIPod(convertedInfos, volume: vol) { done, total, title in
+                        let syncRes = try await syncTracksToIPod(convertedInfos, volume: vol, overwrite: allowOverwrite) { done, total, title in
                             Task { @MainActor in
                                 self.jobs[index].progress = total > 0 ? Double(done) / Double(total) : nil
                                 self.jobs[index].status = "Pushing to \(vol.lastPathComponent) (\(done)/\(total)) · \(title)"
                             }
                         }
-                        jobs[index].status = "On \(vol.lastPathComponent) · \(syncRes.added) added" + (syncRes.skipped > 0 ? ", \(syncRes.skipped) skipped" : "")
+                        jobs[index].status = formatIPodSummary(volumeName: vol.lastPathComponent, result: syncRes)
+                    } else if reusedExisting == outputs.count {
+                        jobs[index].status = "Already downloaded (enable 'Overwrite existing files' to replace)"
+                    } else if reusedExisting > 0 {
+                        jobs[index].status = "\(outputs.count - reusedExisting) converted, \(reusedExisting) already existed"
                     } else {
                         jobs[index].status = outputs.count > 1 ? "\(outputs.count) tracks ready" : ""
                     }
@@ -303,8 +380,9 @@ struct ContentView: View {
                         if let vol = model.ipodVolume {
                             Toggle("Push to iPod (\(vol.lastPathComponent))", isOn: $model.pushToIPod).disabled(model.running)
                             Spacer()
+                            Button("Push Files…", action: model.pushExistingFilesToIPod).disabled(model.running).help("Push already-downloaded files or folders directly to iPod")
                             if model.jobs.contains(where: { $0.state == "Completed" && !$0.convertedFiles.isEmpty }) {
-                                Button("Push Completed", action: model.pushCompletedToIPod).disabled(model.running)
+                                Button("Push Queue", action: model.pushCompletedToIPod).disabled(model.running)
                             }
                             Button("Change…", action: model.chooseIPod).disabled(model.running)
                             Button { model.ejectIPod() } label: { Image(systemName: "eject.fill") }.help("Safely eject iPod").disabled(model.running)
@@ -313,14 +391,18 @@ struct ContentView: View {
                             Button("Select iPod…", action: model.chooseIPod).disabled(model.running)
                         }
                     }
-                    Toggle("Notify when the queue finishes", isOn: Binding(get: { model.notifications }, set: { value in if value { model.enableNotifications() } else { model.notifications = false } }))
+                    HStack {
+                        Toggle("Overwrite existing files", isOn: $model.overwrite).disabled(model.running)
+                        Spacer()
+                        Toggle("Notify when the queue finishes", isOn: Binding(get: { model.notifications }, set: { value in if value { model.enableNotifications() } else { model.notifications = false } }))
+                    }
                 }.padding(6)
             }
             if !model.infoBanner.isEmpty { Text(model.infoBanner).font(.callout).foregroundStyle(.secondary) }
             if !model.message.isEmpty { Text(model.message).foregroundStyle(.red).textSelection(.enabled) }
             List {
                 if model.jobs.isEmpty {
-                    ContentUnavailableView("Add your audio", systemImage: "music.note", description: Text("Paste Apple Music URLs or add local DRM-free files."))
+                    ContentUnavailableView("Add your audio", systemImage: "music.note", description: Text("Paste Apple Music URLs or add local DRM-free files and folders."))
                 }
                 ForEach(model.jobs) { job in
                     VStack(alignment: .leading, spacing: 6) {
@@ -347,13 +429,13 @@ struct ContentView: View {
                 if model.running { Button("Cancel", role: .destructive, action: model.cancel) }
                 else { Button("Convert Queue", systemImage: "play.fill", action: model.start).buttonStyle(.borderedProminent).disabled(!model.jobs.contains { $0.state == "Waiting" }) }
             }
-        }.padding(24).frame(minWidth: 720, minHeight: 560)
+        }.padding(24).frame(minWidth: 740, minHeight: 580)
     }
 }
 @main struct GrooveDockApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
-        .defaultSize(width: 840, height: 660)
+        .defaultSize(width: 860, height: 670)
         .commands { CommandGroup(replacing: .newItem) {} }
     }
 }
