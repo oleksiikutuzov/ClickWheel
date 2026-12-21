@@ -67,7 +67,15 @@ Nothing is stored inside `ClickWheel.app` itself, so **you can safely move `Clic
    - **Removable Volumes** — to read/write your connected iPod.
    - **Media & Apple Music** — to read your `Music.app` playlists and library.
    - **Automation (`Music.app`)** — to sync star ratings, Favorites, and play counts back to `Music.app`.
-   - *(If macOS flags an ad-hoc signed build as from an unidentified developer, right-click → **Open** once, or allow it in System Settings → Privacy & Security.)*
+
+### First Launch (Gatekeeper)
+
+ClickWheel is ad-hoc signed (not notarized with a paid Apple Developer certificate), so macOS will block the first launch of a downloaded `.zip`. Bypass it once:
+
+- **GUI:** Open the app once, then go to **System Settings → Privacy & Security → Open Anyway**.
+- **Terminal:** Run `xattr -cr /Applications/ClickWheel.app`.
+
+Because ad-hoc builds have no Developer Team ID, updating to a newer release may ask once to re-allow the macOS privacy permissions above.
 
 ### Optional External Tools (`ffmpeg` & `gamdl`)
 
