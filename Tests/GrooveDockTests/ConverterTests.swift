@@ -571,7 +571,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             "method": "tools/list"
         ]))
         let toolsList = try XCTUnwrap((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        XCTAssertEqual(toolsList.count, 5)
+        XCTAssertEqual(toolsList.count, 6)
+        XCTAssertTrue(toolsList.contains { $0["name"] as? String == "create_ipod_playlist" })
 
         let callReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
             "jsonrpc": "2.0",
@@ -588,6 +589,46 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let jsonText = try XCTUnwrap(contentArr.first?["text"] as? String)
         XCTAssertTrue(jsonText.contains("\"connected\" : true"))
         XCTAssertTrue(jsonText.contains("Boards of Canada"))
+
+        // Verify create_ipod_playlist MCP tool (query match + unmatched reporting + delete)
+        let createPLReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": [
+                "name": "create_ipod_playlist",
+                "arguments": [
+                    "name": "Night Drive",
+                    "queries": ["Boards of Canada Music Is Math", "Nonexistent Track XYZ"],
+                    "mode": "replace",
+                    "volume_path": fakeIPod.path
+                ]
+            ]
+        ]))
+        let createPLResult = try XCTUnwrap(createPLReply["result"] as? [String: Any])
+        XCTAssertEqual(createPLResult["isError"] as? Bool, false)
+        let plText = try XCTUnwrap((createPLResult["content"] as? [[String: Any]])?.first?["text"] as? String)
+        XCTAssertTrue(plText.contains("\"trackCount\" : 1"))
+        XCTAssertTrue(plText.contains("Nonexistent Track XYZ"))
+        let ipodPlaylists = try IPod.loadLibrary(from: fakeIPod).playlists
+        XCTAssertTrue(ipodPlaylists.contains { $0.name == "Night Drive" && $0.trackIDs.count == 1 })
+
+        let deletePLReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": [
+                "name": "create_ipod_playlist",
+                "arguments": [
+                    "name": "Night Drive",
+                    "mode": "delete",
+                    "volume_path": fakeIPod.path
+                ]
+            ]
+        ]))
+        let deletePLResult = try XCTUnwrap(deletePLReply["result"] as? [String: Any])
+        XCTAssertEqual(deletePLResult["isError"] as? Bool, false)
+        XCTAssertFalse((try IPod.loadLibrary(from: fakeIPod)).playlists.contains { $0.name == "Night Drive" })
 
         let unknownReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
             "jsonrpc": "2.0",

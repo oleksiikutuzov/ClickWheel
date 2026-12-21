@@ -22,6 +22,9 @@ Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio conver
 # Search what is already on the iPod
 ./scripts/groovedock library "Daft Punk"
 
+# Create or update an iPod playlist from tracks already on the iPod (by search queries or --ids)
+./scripts/groovedock playlist "Late Night Drive" "Daft Punk One More Time" "Boards of Canada Music Is Math"
+
 # Search the Apple Music catalog
 ./scripts/groovedock search "Boards of Canada" --type album
 
@@ -34,7 +37,7 @@ Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio conver
 
 ### 2. Model Context Protocol (`--mcp`)
 
-Add GrooveDock to any MCP client (`mcpServers`) to expose `ipod_status`, `ipod_library`, `search_apple_music`, `download_music`, and `enqueue_in_app`:
+Add GrooveDock to any MCP client (`mcpServers`) to expose `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, and `enqueue_in_app`:
 
 ```json
 {

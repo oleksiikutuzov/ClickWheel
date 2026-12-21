@@ -7,7 +7,7 @@ enum GrooveDockDeepLink: Equatable, Sendable {
 
 enum AgentBridge {
     static let cliCommands: Set<String> = [
-        "status", "library", "search", "download", "enqueue", "mcp", "--mcp", "--cli", "--help", "-h", "help"
+        "status", "library", "playlist", "search", "download", "enqueue", "mcp", "--mcp", "--cli", "--help", "-h", "help"
     ]
 
     static func shouldRunHeadless(arguments: [String]) -> Bool {
@@ -205,6 +205,119 @@ enum AgentBridge {
             "matchedCount": matched.count,
             "tracks": Array(capped),
             "playlists": lib.playlists.filter { !$0.isMaster }.map { ["id": $0.id, "name": $0.name, "trackCount": $0.trackIDs.count] }
+        ]
+    }
+
+    static func createOrUpdatePlaylistPayload(
+        name: String,
+        trackIDs: [UInt32] = [],
+        queries: [String] = [],
+        allMatchesPerQuery: Bool = false,
+        mode: String = "replace",
+        volumeURL: URL? = nil
+    ) throws -> [String: Any] {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw agentError("Playlist name cannot be empty.")
+        }
+        guard let vol = volumeURL ?? IPod.connectedVolumes().first, IPod.isIPodVolume(vol) else {
+            throw agentError("No stock iPod volume is currently mounted.")
+        }
+
+        let lib = try IPod.loadLibrary(from: vol)
+        let normalizedMode = mode.lowercased()
+        let existing = lib.playlists.first { !$0.isMaster && !$0.isSmart && $0.name.caseInsensitiveCompare(trimmedName) == .orderedSame }
+
+        if normalizedMode == "delete" {
+            guard let existing else {
+                throw agentError("Playlist '\(trimmedName)' was not found on \(vol.lastPathComponent).")
+            }
+            try IPod.deletePlaylist(id: existing.id, on: vol)
+            return [
+                "deleted": true,
+                "playlistId": existing.id,
+                "name": existing.name,
+                "volumePath": vol.path
+            ]
+        }
+
+        let tracksByID = Dictionary(uniqueKeysWithValues: lib.tracks.map { ($0.id, $0) })
+        var orderedIDs = [UInt32]()
+        if normalizedMode == "append", let existing {
+            orderedIDs.append(contentsOf: existing.trackIDs.filter { tracksByID[$0] != nil })
+        }
+
+        func appendUnique(_ id: UInt32) {
+            if tracksByID[id] != nil && !orderedIDs.contains(id) {
+                orderedIDs.append(id)
+            }
+        }
+
+        for id in trackIDs {
+            appendUnique(id)
+        }
+
+        var unmatchedQueries = [String]()
+        for rawQuery in queries {
+            let clean = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let tokens = clean
+                .lowercased()
+                .replacingOccurrences(of: " — ", with: " ")
+                .replacingOccurrences(of: " - ", with: " ")
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
+            guard !tokens.isEmpty else { continue }
+
+            let scored: [(track: IPodTrack, score: Int)] = lib.tracks.compactMap { t in
+                let hay = "\(t.title) \(t.artist) \(t.album) \(t.albumArtist) \(t.genre) \(t.year > 0 ? String(t.year) : "")".lowercased()
+                guard tokens.allSatisfy({ hay.contains($0) }) else { return nil }
+                var score = 10
+                if t.title.caseInsensitiveCompare(clean) == .orderedSame { score += 100 }
+                if "\(t.artist) \(t.title)".lowercased() == tokens.joined(separator: " ")
+                    || "\(t.title) \(t.artist)".lowercased() == tokens.joined(separator: " ") {
+                    score += 80
+                }
+                if t.title.lowercased().contains(tokens.joined(separator: " ")) { score += 40 }
+                return (t, score)
+            }
+
+            if scored.isEmpty {
+                unmatchedQueries.append(clean)
+            } else if allMatchesPerQuery {
+                let sortedAlbumOrder = scored.map(\.track).sorted {
+                    if $0.album.caseInsensitiveCompare($1.album) != .orderedSame {
+                        return $0.album.localizedCaseInsensitiveCompare($1.album) == .orderedAscending
+                    }
+                    if $0.discNumber != $1.discNumber { return $0.discNumber < $1.discNumber }
+                    if $0.trackNumber != $1.trackNumber { return $0.trackNumber < $1.trackNumber }
+                    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                }
+                for m in sortedAlbumOrder { appendUnique(m.id) }
+            } else if let best = scored.max(by: { $0.score < $1.score })?.track {
+                appendUnique(best.id)
+            }
+        }
+
+        let plID = try IPod.upsertPlaylist(name: trimmedName, trackIDs: orderedIDs, on: vol)
+        let resolvedTracks = orderedIDs.compactMap { tracksByID[$0] }.map { t -> [String: Any] in
+            [
+                "id": t.id,
+                "title": t.title,
+                "artist": t.artist,
+                "album": t.album,
+                "duration": t.durationFormatted
+            ]
+        }
+
+        return [
+            "playlistId": plID,
+            "name": trimmedName,
+            "mode": normalizedMode == "append" ? "append" : "replace",
+            "volumePath": vol.path,
+            "trackCount": resolvedTracks.count,
+            "tracks": resolvedTracks,
+            "unmatchedQueries": unmatchedQueries
         ]
     }
 
@@ -450,6 +563,30 @@ enum AgentBridge {
                 let query = flagValue("--query", in: &args) ?? positional(in: args).joined(separator: " ")
                 printJSON(try libraryPayload(volumeURL: vol, query: query, limit: limit))
 
+            case "playlist":
+                let vol = flagValue("--volume", in: &args).map(URL.init(fileURLWithPath:))
+                let idsRaw = flagValue("--ids", in: &args) ?? ""
+                let trackIDs = idsRaw
+                    .split(separator: ",")
+                    .compactMap { UInt32($0.trimmingCharacters(in: .whitespaces)) }
+                let allMatches = consumeFlag("--all-matches", in: &args)
+                let isDelete = consumeFlag("--delete", in: &args)
+                let isAppend = consumeFlag("--append", in: &args)
+                _ = consumeFlag("--replace", in: &args)
+                let pos = positional(in: args)
+                guard let name = pos.first else {
+                    throw agentError("Usage: groovedock playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]")
+                }
+                let mode = isDelete ? "delete" : (isAppend ? "append" : "replace")
+                printJSON(try createOrUpdatePlaylistPayload(
+                    name: name,
+                    trackIDs: trackIDs,
+                    queries: Array(pos.dropFirst()),
+                    allMatchesPerQuery: allMatches,
+                    mode: mode,
+                    volumeURL: vol
+                ))
+
             case "search":
                 let typeStr = flagValue("--type", in: &args)?.lowercased()
                 let entity: CatalogEntity = typeStr == "song" ? .song : .album
@@ -535,8 +672,40 @@ enum AgentBridge {
                     "type": "object",
                     "properties": [
                         "query": ["type": "string", "description": "Optional search keywords matching title, artist, album, genre, or year."],
-                        "limit": ["type": "integer", "description": "Maximum tracks to return (default 50)."]
+                        "limit": ["type": "integer", "description": "Maximum tracks to return (default 50)."],
+                        "volume_path": ["type": "string", "description": "Optional mounted iPod volume path (auto-detected if omitted)."]
                     ]
+                ]
+            ],
+            [
+                "name": "create_ipod_playlist",
+                "description": "Create, replace, append to, or delete a playlist on the connected stock iPod using iTunesDB track IDs and/or search queries matched against songs already on the iPod.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "name": ["type": "string", "description": "Playlist name on the iPod (e.g. 'Late Night Drive')."],
+                        "track_ids": [
+                            "type": "array",
+                            "items": ["type": "integer"],
+                            "description": "Optional iTunesDB track IDs (from ipod_library) in desired playlist order."
+                        ],
+                        "queries": [
+                            "type": "array",
+                            "items": ["type": "string"],
+                            "description": "Optional song, artist, or album search queries matched against tracks already on the iPod."
+                        ],
+                        "all_matches": [
+                            "type": "boolean",
+                            "description": "If true, each query adds all matching tracks (e.g. a full album or artist) instead of only the best-matching song (default: false)."
+                        ],
+                        "mode": [
+                            "type": "string",
+                            "enum": ["replace", "append", "delete"],
+                            "description": "Playlist update mode: 'replace' creates or sets exact tracks (default), 'append' adds tracks to an existing playlist, 'delete' removes the playlist."
+                        ],
+                        "volume_path": ["type": "string", "description": "Optional mounted iPod volume path (auto-detected if omitted)."]
+                    ],
+                    "required": ["name"]
                 ]
             ],
             [
@@ -637,9 +806,33 @@ enum AgentBridge {
                     payload = statusPayload(volumeURL: vol)
 
                 case "ipod_library":
+                    let vol = (args["volume_path"] as? String).map(URL.init(fileURLWithPath:))
                     let query = args["query"] as? String ?? ""
                     let limit = (args["limit"] as? NSNumber)?.intValue ?? 50
-                    payload = try libraryPayload(query: query, limit: limit)
+                    payload = try libraryPayload(volumeURL: vol, query: query, limit: limit)
+
+                case "create_ipod_playlist":
+                    guard let plName = args["name"] as? String, !plName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw agentError("Missing required parameter 'name'.")
+                    }
+                    let rawIDs = args["track_ids"] as? [Any] ?? []
+                    let trackIDs: [UInt32] = rawIDs.compactMap { item in
+                        if let num = item as? NSNumber { return num.uint32Value }
+                        if let str = item as? String { return UInt32(str) }
+                        return nil
+                    }
+                    let queries = args["queries"] as? [String] ?? []
+                    let allMatches = (args["all_matches"] as? Bool) ?? false
+                    let mode = args["mode"] as? String ?? "replace"
+                    let vol = (args["volume_path"] as? String).map(URL.init(fileURLWithPath:))
+                    payload = try createOrUpdatePlaylistPayload(
+                        name: plName,
+                        trackIDs: trackIDs,
+                        queries: queries,
+                        allMatchesPerQuery: allMatches,
+                        mode: mode,
+                        volumeURL: vol
+                    )
 
                 case "search_apple_music":
                     guard let query = args["query"] as? String, !query.isEmpty else {
@@ -806,6 +999,7 @@ enum AgentBridge {
         Usage:
           groovedock status [--volume <path>]
           groovedock library [<query>] [--limit <n>] [--volume <path>]
+          groovedock playlist <name> [queries...] [--ids 101,102] [--all-matches] [--append|--replace|--delete] [--volume <path>]
           groovedock search <query> [--type album|song] [--limit <n>]
           groovedock download <url-or-query>... [--type album|song] [--preset ipod|alac|aac] [--playlist <name>] [--no-push] [--no-soundcheck] [--overwrite]
           groovedock enqueue <url-or-query>... [--type album|song] [--playlist <name>] [--no-autostart]
