@@ -28,7 +28,7 @@ enum Updater {
     static let expectedBundleID = "local.clickwheel.app"
     /// Set to the base64-encoded raw 32-byte Ed25519 public key emitted by `swift scripts/sign_update.swift --keygen`
     /// once `UPDATE_SIGNING_KEY` is configured in GitHub repository secrets. When non-empty, signature verification is strictly required.
-    static let publicKeyBase64 = ""
+    static let publicKeyBase64 = "uEnrxyYWKnhifv7M3eGwqJkvfB8PMgPPEyHYVL7RKVA="
     static let checkForUpdatesNotification = Notification.Name("local.clickwheel.checkForUpdates")
 
     static func currentVersionAndBuild(bundle: Bundle = .main) -> (version: String, build: Int) {

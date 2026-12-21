@@ -1203,6 +1203,13 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             var threwBadHash = false
             do { try Updater.verifyUpdateArchive(at: fakeZip, manifest: decodedManifest, publicKeyBase64: pubKeyB64) } catch { threwBadHash = true }
             XCTAssertTrue(threwBadHash)
+
+            // Embedded publicKeyBase64, when configured, must be a valid 32-byte Ed25519 key
+            if !Updater.publicKeyBase64.isEmpty {
+                let raw = try XCTUnwrap(Data(base64Encoded: Updater.publicKeyBase64))
+                XCTAssertEqual(raw.count, 32)
+                _ = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
+            }
         } catch {
             fatalError("Archive index test failed: \(error)")
         }
