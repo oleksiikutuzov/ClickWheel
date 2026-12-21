@@ -1,68 +1,137 @@
 # GrooveDock
 
-Native SwiftUI macOS 14+ Classic iPod Manager & Apple Music / local audio converter for Apple Silicon (with native macOS 26+ Liquid Glass UI). Built for stock-firmware Click Wheel iPods (including the 4th-gen monochrome iPod) with direct binary `iTunesDB` management, `gamdl` Apple Music downloading, `ffmpeg` / `ffprobe` audio conversion, and a built-in **AI Agent CLI & MCP Connector**.
+A native macOS app for managing **Classic Click Wheel iPods** on Apple Silicon (macOS 14+, with native macOS 26+ Liquid Glass UI). Sync your iPod with `Music.app` like an offline playlist, manage songs, playlists, ratings, and notes, convert local or Apple Music tracks into iPod-friendly audio, and optionally connect AI agents over CLI or MCP.
 
-## Features
+> [!NOTE]
+> **Heads up — GrooveDock is vibecoded.** It was built conversationally with AI agents rather than hand-crafted over years. It works well in daily use and includes safety checks (atomic database writes and automatic backups), **but you should still keep your own backup / snapshot of your iPod's music database** before making big changes. GrooveDock saves an initial backup automatically (`iTunesDB.groovedock.bak`) and lets you create/restore named snapshots right from **Overview**.
 
-- **iPod Overview, Health, Sound Check & Listening Stats:** Auto-detects mounted stock iPods (`iPod_Control`), reads hardware/firmware details (`SysInfo`), merges Click Wheel **Play Counts / Ratings** and **On-The-Go** playlists into `iTunesDB`, recovers orphaned files, prunes dead entries, audits/converts incompatible >44.1 kHz or 24-bit tracks in-place, levels **Sound Check** loudness via `ffmpeg` (`ebur128`), displays **Click Wheel Listening Stats** (Top Artists, Albums, Songs, and Genres), and manages `iTunesDB` snapshots.
-- **Music Library (Songs Table, Album Art Grid & 3-Pane Column Browser):** Browse by searchable track table, **Album Cover Art Grid** (reading embedded cover art directly off the iPod via `AVFoundation`), or classic iTunes **Genre → Artist → Album** column browser. Includes a seekable Now Playing bar with prev/next queue, inline 1–5 ★ star ratings, an embedded **Lyrics Popover**, and an on-device **Metadata & Tag Editor** (Title, Artist, Album, Genre, Year, Compilation, and Audiobook bookmark/skip-shuffle flags).
-- **Playlists, `Music.app` Sync & Pinned Auto-Sync:** Create, edit, play, or extract Click Wheel playlists, browse and sync **macOS `Music.app` playlists** (`ITLibrary` — copying local DRM-free tracks directly and fetching cloud Apple Music songs via `gamdl`), **pin favorite playlists** to auto-sync new tracks whenever your iPod connects, sync **star ratings & play counts two-way** with `Music.app`, and curate playlists on-device with **AI Crate Digger**.
-- **Add & Download (Catalog Search + On-Device AI DJ + `gamdl`):** Search albums and songs in the **Apple Music Catalog** with cover art and 30-second audio previews, ask the **On-Device AI DJ** (`FoundationModels` locally on your Mac—no cloud AI keys) for mood-based recommendations grounded against your Click Wheel listening stats with optional **Auto-Download & Copy to iPod**, or convert local DRM-free folders to 4G-compatible stereo **ALAC 16-bit / 44.1 kHz**.
-- **Notes, 4G Pocket Lyrics & AI Liner Notes (`/Notes`):** Create and edit plain-text notes with interactive `<a href="ipod:music?song=...">` Click Wheel play links, export embedded song lyrics into paginated `< 4 KB` notes, or generate `< 4 KB` **Album Liner Notes** on-device.
-- **AI Agent Connector (CLI + MCP Server + `groovedock://` URL Scheme):** Let AI agents read your iPod listening stats, check your existing library, search Apple Music, and download/push recommended albums directly onto your iPod or into the live app queue.
+## What GrooveDock Does & Which iPods Work
 
-## Agent Connector (MCP, CLI & Deep Links)
+Think of GrooveDock as a modern, lightweight replacement for classic iTunes on your Mac—tailored for older stock-firmware iPods that Finder/Music no longer love working with.
 
-### 1. CLI (`./scripts/groovedock`)
+**Supported (stock firmware):**
+- Classic Click Wheel iPods **up to 5.5G** — for example, **4th-gen monochrome**, **4th-gen Photo/Color**, **5G / 5.5G Video**, and earlier plain-`iTunesDB` models.
+
+**Not supported for database writes:**
+- **iPod Classic 6G / 6.5G / 7G**
+- **iPod nano 3G and newer**
+- **iPod touch / iPhone / iPad**
+- (Newer devices require signed `iTunesCDB` / `hash58` / `hash72` databases that stock GrooveDock intentionally does not modify.)
+
+### Highlights
+
+- **Overview, Health & Listening Stats:** Auto-detects plugged-in iPods, shows hardware/firmware info and storage, merges Click Wheel play counts & On-The-Go playlists, spots orphaned or broken files, checks audio compatibility (converting >44.1 kHz or 24-bit tracks for 4G/5G hardware), levels volume with **Sound Check**, shows Top Artists/Albums/Songs/Genres, and manages `iTunesDB` snapshots.
+- **Music Library:** Browse by searchable **Songs table**, **Album Art Grid** (reads artwork straight from the iPod), or classic **Genre → Artist → Album** column browser. Includes a seekable Now Playing bar, embedded lyrics popover, inline 1–5 ★ ratings, and an on-device tag editor.
+- **Playlists & `Music.app` Sync:** Create, edit, play, or extract iPod playlists, mirror `Music.app` playlists (local files copied directly, cloud tracks fetched via `gamdl` if installed), pin playlists for automatic sync on plug-in, and sync ratings/play counts two-way.
+- **Add & Download:** Search the Apple Music catalog with artwork and 30-second previews, drop in local DRM-free folders to convert to 16-bit / 44.1 kHz stereo ALAC, or try the optional on-device **AI DJ** (uses Apple `FoundationModels` locally—no cloud API keys).
+- **Notes & Pocket Lyrics (`/Notes`):** Edit plain-text iPod notes (including Click Wheel play links), split embedded lyrics into `< 4 KB` pages for the 4G screen, or generate short `< 4 KB` album liner notes on-device.
+
+## How Sync Works
+
+The easiest mental model is **Apple Music offline downloads on an iPhone**:
+
+```text
+   Click Wheel iPod  ◄────►  GrooveDock  ◄────►  Apple Music / Music.app
+   (offline player)           (bridge)             (source of truth)
+```
+
+1. **Additive play & skip counts:** Plays and skips you rack up on the road with the Click Wheel are **added** on top of your `Music.app` counts instead of overwriting them (using a small local baseline ledger so counts aren't double-counted).
+2. **Two-way star ratings & Favorites:** Rate a song on your iPod or in GrooveDock and it updates `Music.app` (5 ★ maps cleanly to Favorites); changes in `Music.app` flow back to the iPod.
+3. **Most recent "Last Played" wins:** Whichever device played the track more recently sets the timestamp.
+4. **Playlist sync:** Pull `Music.app` playlists onto your iPod (and pin your favorites to stay up to date whenever you plug in). On-The-Go playlists made on the Click Wheel are merged into `iTunesDB` and can mirror back to `Music.app`.
+5. **Local DRM-free caching:** Downloaded or converted tracks are saved as regular audio files in `~/Music/GrooveDock` on your Mac first, then copied onto the iPod as iPod-compatible audio (16-bit / 44.1 kHz stereo ALAC by default), so your library isn't trapped on a single spinning drive.
+
+## Where Everything Is Stored
+
+Nothing is stored inside `GrooveDock.app` itself, so **you can safely move `GrooveDock.app` into `/Applications` (or replace it with a newer build)** without losing your queue, sync history, downloads, or preferences.
+
+| Location | Lives on | What it stores |
+| --- | --- | --- |
+| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB` | iPod | Your iPod's master music, playlist, play count, and rating database |
+| `/Volumes/<iPod>/iPod_Control/iTunes/iTunesDB.groovedock.bak` | iPod | Initial automatic backup created before GrooveDock's first write |
+| `/Volumes/<iPod>/iPod_Control/iTunes/Backups/*.bak` | iPod | Manual and automatic safety snapshots (pre-repair, pre-restore, etc.) |
+| `/Volumes/<iPod>/Notes/` | iPod | Plain-text notes, Pocket Lyrics, and liner notes (`< 4 KB` per file) |
+| `~/Library/Application Support/GrooveDock/music-sync-ledger.json` | Mac | Baseline play/skip/rating history for lossless two-way `Music.app` sync |
+| `~/Library/Application Support/GrooveDock/transfer-queue.json` | Mac | Persistent download/transfer queue (survives restarts & works when app is closed) |
+| `~/Music/GrooveDock/` | Mac | Local DRM-free downloaded and converted audio archive (default output folder) |
+| `UserDefaults` (`local.groovedock.app`) | Mac | App preferences (preset, output path, Sound Check, auto-sync toggles, pinned playlists) |
+| `~/.gamdl/apple-auth.json` *(optional)* | Mac | Your Apple Music auth file for `gamdl`, if you set up Apple Music downloads |
+
+## Installing & Moving to `/Applications`
+
+1. Build `dist/GrooveDock.app` (see [Build and Test](#build-and-test)) or download a release build.
+2. Quit GrooveDock if it's running (`⌘Q`), then drag or copy `dist/GrooveDock.app` into `/Applications`.
+3. Open **GrooveDock** from `/Applications`. On first run, macOS may ask for:
+   - **Removable Volumes** — to read/write your connected iPod.
+   - **Media & Apple Music** — to read your `Music.app` playlists and library.
+   - **Automation (`Music.app`)** — to sync star ratings, Favorites, and play counts back to `Music.app`.
+   - *(If macOS flags an ad-hoc signed build as from an unidentified developer, right-click → **Open** once, or allow it in System Settings → Privacy & Security.)*
+
+### Optional External Tools (`ffmpeg` & `gamdl`)
+
+GrooveDock works for browsing, playlists, notes, ratings, and local MP3/AAC/ALAC files out of the box. For **audio conversion, Sound Check loudness leveling, and Apple Music downloads**, install these optional CLI tools:
 
 ```zsh
-# Check connected iPod space, health & top Click Wheel listening stats (JSON)
+# Audio conversion & Sound Check loudness leveling
+brew install ffmpeg
+
+# Optional: Apple Music downloading (requires your own Apple Music account & one-time auth)
+brew install pipx
+pipx install gamdl
+```
+
+GrooveDock finds `ffmpeg`, `ffprobe`, and `gamdl` automatically across Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx venvs, and `PATH`. Nothing external is bundled inside the app.
+
+## Agent Connector (CLI, MCP & URL Scheme)
+
+Let AI tools inspect your listening stats, check what's on your iPod, sync with `Music.app`, search Apple Music, or queue downloads.
+
+### 1. CLI
+
+Run via `./scripts/groovedock` (from this repo) or directly via `/Applications/GrooveDock.app/Contents/MacOS/GrooveDock`:
+
+```zsh
 ./scripts/groovedock status
-
-# Search what is already on the iPod
 ./scripts/groovedock library "Daft Punk"
-
-# Create or update an iPod playlist from tracks already on the iPod (by search queries or --ids)
-./scripts/groovedock playlist "Late Night Drive" "Daft Punk One More Time" "Boards of Canada Music Is Math"
-
-# Search the Apple Music catalog
+./scripts/groovedock playlist "Late Night Drive" "Daft Punk One More Time"
 ./scripts/groovedock search "Boards of Canada" --type album
-
-# Download recommended music (by query or URL), convert to 16-bit/44.1kHz ALAC, Sound Check, push to iPod & add to playlist
 ./scripts/groovedock download "Boards of Canada - Music Has the Right to Children" --playlist "Recommended"
-
-# Save albums/songs into GrooveDock's persistent Transfer Queue for later (works even while GrooveDock.app is closed)
 ./scripts/groovedock queue "Aphex Twin - Selected Ambient Works 85-92" --playlist "Recommended"
 ./scripts/groovedock queue --list
+./scripts/groovedock sync-music
 ```
 
 ### 2. Model Context Protocol (`--mcp`)
 
-Add GrooveDock to any MCP client (`mcpServers`) to expose `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, and `enqueue_in_app`:
+Exposes `ipod_status`, `ipod_library`, `create_ipod_playlist`, `search_apple_music`, `download_music`, `enqueue_in_app`, and `sync_music_library`.
+
+If you moved GrooveDock to `/Applications`, use:
 
 ```json
 {
   "mcpServers": {
     "groovedock": {
-      "command": "/ABSOLUTE/PATH/TO/GrooveDock/dist/GrooveDock.app/Contents/MacOS/GrooveDock",
+      "command": "/Applications/GrooveDock.app/Contents/MacOS/GrooveDock",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
+If running from your build checkout instead, point `"command"` at `/ABSOLUTE/PATH/TO/GrooveDock/dist/GrooveDock.app/Contents/MacOS/GrooveDock`.
+
 ### 3. URL Scheme (`groovedock://`)
 
 - `groovedock://search?q=Air+Moon+Safari&type=album`
 - `groovedock://enqueue?q=Justice+Cross&playlist=Recommendations&autostart=1`
 
-## Requirements
-
-`ffmpeg`, `ffprobe`, and `gamdl` are discovered automatically in Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx, and `PATH`. They remain external CLI tools and are not bundled inside `GrooveDock.app`.
-
 ## Build and Test
+
+Requires macOS 14+ on Apple Silicon with Swift / Xcode Command Line Tools (no external Swift package dependencies):
 
 ```zsh
 ./scripts/test.sh
 ./scripts/build.sh
 ```
+
+`./scripts/build.sh` outputs `dist/GrooveDock.app` with an ad-hoc signature. Quit (`⌘Q`) and reopen any running copy of GrooveDock to pick up a new build.
