@@ -211,8 +211,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var editDiscNumber = ""
     @Published var editTotalDiscs = ""
     @Published var editStars: Int = -1
-    @Published var editCompilation = false
-    @Published var editAudiobookMode = false
+    @Published var editCompilation: Bool? = nil
+    @Published var editAudiobookMode: Bool? = nil
 
     // Rich Audio Player & Lyrics Drawer State
     @Published var playingTrackID: UInt32?
@@ -837,11 +837,18 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     // MARK: - On-Device Ratings, Tag Editor, Audiobook Mode, Sound Check & Pocket Lyrics
 
     func setTrackStars(_ track: IPodTrack, stars: Int) {
-        guard !running, let vol = ipodVolume else { return }
+        setStars(stars, for: [track.id])
+    }
+
+    func setStars(_ stars: Int, for ids: Set<UInt32>) {
+        guard !running, !ids.isEmpty, let vol = ipodVolume else { return }
         let newRating = UInt8(min(5, max(0, stars)) * 20)
         do {
-            _ = try IPod.updateTracksMetadata(ids: [track.id], patch: IPodTrackMetadataPatch(rating: newRating), on: vol)
+            let count = try IPod.updateTracksMetadata(ids: ids, patch: IPodTrackMetadataPatch(rating: newRating), on: vol)
             reloadIPodData()
+            if ids.count > 1 {
+                infoBanner = "Updated rating to \(stars == 0 ? "none" : "\(stars)★") on \(count) song\(count == 1 ? "" : "s")."
+            }
         } catch { message = error.localizedDescription }
     }
 
@@ -899,8 +906,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             let sameTotalDiscs = selected.allSatisfy { $0.totalDiscs == first.totalDiscs }
             editTotalDiscs = (sameTotalDiscs && first.totalDiscs > 0) ? "\(first.totalDiscs)" : ""
             editStars = selected.allSatisfy({ $0.stars == first.stars }) ? first.stars : -1
-            editCompilation = selected.allSatisfy(\.compilation)
-            editAudiobookMode = selected.allSatisfy(\.isAudiobookMode)
+            editCompilation = selected.allSatisfy({ $0.compilation == first.compilation }) ? first.compilation : nil
+            editAudiobookMode = selected.allSatisfy({ $0.isAudiobookMode == first.isAudiobookMode }) ? first.isAudiobookMode : nil
         }
         showTagEditor = true
     }
@@ -937,9 +944,13 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             if let td = UInt32(editTotalDiscs.trimmingCharacters(in: .whitespaces)) { patch.totalDiscs = td }
         }
         if editStars >= 0 { patch.rating = UInt8(min(5, editStars) * 20) }
-        patch.compilation = editCompilation
-        patch.skipWhenShuffling = editAudiobookMode
-        patch.rememberPosition = editAudiobookMode
+        if let comp = editCompilation {
+            patch.compilation = comp
+        }
+        if let ab = editAudiobookMode {
+            patch.skipWhenShuffling = ab
+            patch.rememberPosition = ab
+        }
 
         do {
             let count = try IPod.updateTracksMetadata(ids: editingTrackIDs, patch: patch, on: vol)
@@ -1732,22 +1743,29 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 let currentHealth = try IPod.scanHealth(on: vol)
                 var orphanInfos = [(url: URL, info: MediaInfo)]()
                 for (i, url) in currentHealth.orphanedFiles.enumerated() {
+                    guard !stopping else { throw CancellationError() }
                     infoBanner = "Inspecting orphan \(i + 1)/\(currentHealth.orphanedFiles.count) · \(url.lastPathComponent)"
-                    let res = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", url.path])
+                    let worker = CommandRunner(); runner = worker
+                    let res = try await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", url.path])
                     if res.status == 0, let info = try? MediaInfo.parse(res.stdout) {
                         orphanInfos.append((url, info))
                     }
                 }
+                guard !stopping else { throw CancellationError() }
                 let result = try await Task.detached(priority: .userInitiated) {
                     try IPod.repairDatabase(on: vol, orphanInfos: orphanInfos)
                 }.value
                 reloadIPodData()
                 infoBanner = "Repair complete: \(result.recoveredOrphans) orphan\(result.recoveredOrphans == 1 ? "" : "s") recovered, \(result.prunedDead) dead pruned, \(currentHealth.unlinkedAlbumTracks) album link\(currentHealth.unlinkedAlbumTracks == 1 ? "" : "s") fixed."
             } catch {
-                infoBanner = ""
-                message = error.localizedDescription
+                if error is CancellationError || stopping {
+                    infoBanner = "Database repair cancelled."
+                } else {
+                    infoBanner = ""
+                    message = error.localizedDescription
+                }
             }
-            running = false
+            runner = nil; running = false
         }
     }
 
@@ -1765,17 +1783,22 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 guard !stopping else { break }
                 guard let url = t.fileURL, FileManager.default.fileExists(atPath: url.path) else { continue }
                 infoBanner = "Auditing \(i + 1)/\(snapshotTracks.count) · \(t.title)"
-                let res = try? await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", url.path])
+                let worker = CommandRunner(); runner = worker
+                let res = try? await worker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", url.path])
                 if let out = res?.stdout, res?.status == 0, let info = try? MediaInfo.parse(out), !info.isIPodCompatible {
                     bad.append(t.id)
                 }
             }
-            incompatibleTrackIDs = bad
-            auditedCompatibility = true
-            infoBanner = bad.isEmpty
-                ? "All \(snapshotTracks.count) tracks are 4th-gen hardware compatible."
-                : "Found \(bad.count) track\(bad.count == 1 ? "" : "s") needing 16-bit / 44.1 kHz conversion."
-            running = false
+            if stopping {
+                infoBanner = "Compatibility audit cancelled."
+            } else {
+                incompatibleTrackIDs = bad
+                auditedCompatibility = true
+                infoBanner = bad.isEmpty
+                    ? "All \(snapshotTracks.count) tracks are 4th-gen hardware compatible."
+                    : "Found \(bad.count) track\(bad.count == 1 ? "" : "s") needing 16-bit / 44.1 kHz conversion."
+            }
+            runner = nil; running = false
         }
     }
 
@@ -1797,16 +1820,18 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 for (i, t) in targets.enumerated() {
                     guard !stopping, let src = t.fileURL else { throw CancellationError() }
                     infoBanner = "Transcoding \(i + 1)/\(targets.count) to 16-bit / 44.1 kHz ALAC · \(t.title)"
-                    let probeRes = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", src.path])
+                    let probeWorker = CommandRunner(); runner = probeWorker
+                    let probeRes = try await probeWorker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", src.path])
                     let srcInfo = try MediaInfo.parse(probeRes.stdout)
                     let staged = tempDir.appendingPathComponent("\(t.id).m4a")
                     let worker = CommandRunner(); runner = worker
                     let conv = try await worker.run(ffmpeg, Conversion.arguments(source: src, output: staged, preset: .ipod, info: srcInfo, overwrite: true))
                     guard conv.status == 0 else { throw failure(conv.stderr) }
-                    let newProbe = try await CommandRunner().run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
+                    let reProbeWorker = CommandRunner(); runner = reProbeWorker
+                    let newProbe = try await reProbeWorker.run(probe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", staged.path])
                     var newInfo = try MediaInfo.parse(newProbe.stdout)
                     if wantSC && newInfo.soundCheck == 0 {
-                        newInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: staged) ?? 0
+                        newInfo.soundCheck = await Conversion.measureSoundCheck(ffmpeg: ffmpeg, file: staged, runner: reProbeWorker) ?? 0
                     }
                     fixed.append((staged, newInfo))
                 }

@@ -1154,20 +1154,16 @@ private struct TrackContextMenu: View {
             }
             Menu("Rate ★") {
                 Button("No Rating") {
-                    for id in ids {
-                        if let t = model.tracks.first(where: { $0.id == id }) { model.setTrackStars(t, stars: 0) }
-                    }
+                    model.setStars(0, for: ids)
                 }
                 Divider()
                 ForEach(1...5, id: \.self) { stars in
                     Button(String(repeating: "★", count: stars)) {
-                        if let vol = model.ipodVolume {
-                            _ = try? IPod.updateTracksMetadata(ids: ids, patch: IPodTrackMetadataPatch(rating: UInt8(stars * 20)), on: vol)
-                            model.reloadIPodData()
-                        }
+                        model.setStars(stars, for: ids)
                     }
                 }
             }
+            .disabled(model.running)
             Button("Toggle Audiobook Mode (Bookmark + Skip Shuffle)") {
                 model.toggleAudiobookMode(for: ids)
             }
@@ -1528,8 +1524,41 @@ private struct TagEditorSheet: View {
                     }
                 }
 
-                Toggle("Part of a Compilation", isOn: $model.editCompilation)
-                Toggle("Audiobook / Mix Mode (Remember playback position & skip on shuffle)", isOn: $model.editAudiobookMode)
+                if isSingle {
+                    Toggle("Part of a Compilation", isOn: Binding(
+                        get: { model.editCompilation ?? false },
+                        set: { model.editCompilation = $0 }
+                    ))
+                    Toggle("Audiobook / Mix Mode (Remember playback position & skip on shuffle)", isOn: Binding(
+                        get: { model.editAudiobookMode ?? false },
+                        set: { model.editAudiobookMode = $0 }
+                    ))
+                } else {
+                    HStack {
+                        Text("Part of a Compilation")
+                        Spacer()
+                        Picker("Compilation", selection: $model.editCompilation) {
+                            Text("Keep").tag(Bool?.none)
+                            Text("Off").tag(Bool?.some(false))
+                            Text("On").tag(Bool?.some(true))
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 190)
+                    }
+                    HStack {
+                        Text("Audiobook / Mix Mode")
+                        Spacer()
+                        Picker("Audiobook / Mix Mode", selection: $model.editAudiobookMode) {
+                            Text("Keep").tag(Bool?.none)
+                            Text("Off").tag(Bool?.some(false))
+                            Text("On").tag(Bool?.some(true))
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 190)
+                    }
+                }
             }
             .formStyle(.grouped)
 

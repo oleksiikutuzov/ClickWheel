@@ -378,6 +378,28 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertTrue(editedTrack.compilation)
         XCTAssertTrue(editedTrack.isAudiobookMode)
 
+        // Batch edit with nil compilation/audiobook flags preserves mixed existing flags
+        let allIDs = Set(libEdited.tracks.map(\.id))
+        if allIDs.count >= 2 {
+            let uneditedOther = libEdited.tracks.first { $0.id != targetTrackID }!
+            let origOtherComp = uneditedOther.compilation
+            let origOtherAB = uneditedOther.isAudiobookMode
+            _ = try IPod.updateTracksMetadata(
+                ids: allIDs,
+                patch: IPodTrackMetadataPatch(genre: "Batch Genre"),
+                on: fakeIPod
+            )
+            let libBatch = try IPod.loadLibrary(from: fakeIPod)
+            let reEdited = try XCTUnwrap(libBatch.tracks.first { $0.id == targetTrackID })
+            let reOther = try XCTUnwrap(libBatch.tracks.first { $0.id == uneditedOther.id })
+            XCTAssertEqual(reEdited.genre, "Batch Genre")
+            XCTAssertEqual(reOther.genre, "Batch Genre")
+            XCTAssertTrue(reEdited.compilation)
+            XCTAssertTrue(reEdited.isAudiobookMode)
+            XCTAssertEqual(reOther.compilation, origOtherComp)
+            XCTAssertEqual(reOther.isAudiobookMode, origOtherAB)
+        }
+
         let stats = IPod.listeningStats(from: libEdited.tracks)
         XCTAssertEqual(stats.totalTracks, libEdited.tracks.count)
         XCTAssertEqual(stats.ratedTracksCount, 1)
