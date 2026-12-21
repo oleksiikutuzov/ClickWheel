@@ -20,11 +20,15 @@ final class CommandRunner: @unchecked Sendable {
         lock.lock(); cancelled = true; let p = process; lock.unlock()
         if let p, p.isRunning { p.terminate() }
     }
-    func run(_ executable: URL, _ arguments: [String], progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> CommandResult {
+    func run(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil, progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> CommandResult {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process(), out = Pipe(), err = Pipe()
                 p.executableURL = executable; p.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = Conversion.searchPaths().joined(separator: ":")
+                if let environment { for (k, v) in environment { env[k] = v } }
+                p.environment = env
                 p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = err
                 self.lock.lock()
                 if self.cancelled { self.lock.unlock(); continuation.resume(throwing: CancellationError()); return }
@@ -76,10 +80,12 @@ struct MediaInfo {
     }
 }
 enum Conversion {
-    static func discover(_ name: String) -> URL? {
+    static func searchPaths() -> [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let directories = ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin"] + (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
-        return directories.map { URL(fileURLWithPath: $0).appendingPathComponent(name) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        return ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin", home + "/Library/Application Support/pipx/venvs/gamdl/bin"] + (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":").filter { !$0.isEmpty }
+    }
+    static func discover(_ name: String) -> URL? {
+        searchPaths().map { URL(fileURLWithPath: $0).appendingPathComponent(name) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
     static func component(_ string: String) -> String {
         let cleaned = string.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)

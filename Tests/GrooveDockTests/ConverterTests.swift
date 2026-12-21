@@ -11,7 +11,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testRealIPodConversionAndNoOverwrite()
         try await tests.testCancellationAndSeparateStreams()
         tests.testSafePaths()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths")
+        try await tests.testGamdlWrapper()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -61,5 +62,35 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
     func testSafePaths() {
         XCTAssertEqual(Conversion.component("../Artist/Album"), ".._Artist_Album")
         XCTAssertEqual(Conversion.component(".."), "Unknown")
+    }
+    func testGamdlWrapper() async throws {
+        let parsed = try Gamdl.parseURLs("http://music.apple.com/us/album/discovery/697194953\nhttps://classical.music.apple.com/us/album/1700000000")
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].absoluteString, "https://music.apple.com/us/album/discovery/697194953")
+        XCTAssertEqual(Gamdl.label(for: parsed[0]), "discovery (album)")
+        XCTAssertTrue((try? Gamdl.parseURLs("https://example.com/track")) == nil)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ipodArgs = Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod)
+        XCTAssertTrue(ipodArgs.contains("alac-lossless,alac,aac"))
+        XCTAssertTrue(ipodArgs.contains("--no-overwrite"))
+        let aacArgs = Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .aac)
+        XCTAssertTrue(aacArgs.contains("aac,aac-web"))
+
+        XCTAssertTrue(Gamdl.errorMessage(stdout: "", stderr: "Error: Apple Account email requires an interactive terminal").contains("Gamdl Sign In"))
+        let script = try Gamdl.authScript(executable: URL(fileURLWithPath: "/usr/local/bin/gamdl"), directory: dir)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: script.path))
+
+        let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
+        let mockGamdl = dir.appendingPathComponent("mock-gamdl")
+        let mockBody = "#!/bin/zsh\n\"\(ffmpeg.path)\" -v error -f lavfi -i sine=frequency=440:duration=1 -metadata title=Downloaded \"\(dir.path)/01 Downloaded.m4a\"\n"
+        try Data(mockBody.utf8).write(to: mockGamdl)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockGamdl.path)
+        let run = try await CommandRunner().run(mockGamdl, Gamdl.arguments(url: parsed[0], outputDir: dir, preset: .ipod), environment: Gamdl.environment())
+        XCTAssertEqual(run.status, 0)
+        XCTAssertEqual(Gamdl.downloadedFiles(in: dir).map(\.lastPathComponent), ["01 Downloaded.m4a"])
     }
 }
