@@ -192,6 +192,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var loadingAlbumKeys = Set<String>()
     private var loadingRemoteURLs = Set<URL>()
     private var lyricsCache = [UInt32: String]()
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
     private var runner: CommandRunner?
     private var stopping = false
     private var observers = [NSObjectProtocol]()
@@ -946,22 +948,46 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
     func performCatalogSearch() {
         let query = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { catalogResults = []; return }
+        searchTask?.cancel()
+        guard !query.isEmpty else {
+            catalogSearching = false
+            catalogResults = []
+            return
+        }
         let entity = catalogEntity
+        searchGeneration &+= 1
+        let gen = searchGeneration
         catalogSearching = true
         message = ""
-        Task {
-            do {
-                let items = try await Gamdl.searchCatalog(term: query, entity: entity)
-                catalogResults = items
-                for item in items.prefix(12) {
-                    requestRemoteArtwork(for: item.artworkURL)
+        searchTask = Task { [weak self] in
+            defer {
+                if let self, self.searchGeneration == gen {
+                    self.catalogSearching = false
                 }
-            } catch {
-                message = error.localizedDescription
             }
-            catalogSearching = false
+            do {
+                let items = try await Task.detached(priority: .userInitiated) {
+                    try await Gamdl.searchCatalog(term: query, entity: entity)
+                }.value
+                guard let self, self.searchGeneration == gen, !Task.isCancelled else { return }
+                self.catalogResults = items
+                for item in items.prefix(12) {
+                    self.requestRemoteArtwork(for: item.artworkURL)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.searchGeneration == gen, !Task.isCancelled else { return }
+                self.message = error.localizedDescription
+            }
         }
+    }
+
+    func cancelCatalogSearch() {
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchTask = nil
+        catalogSearching = false
     }
 
     func queueCatalogItem(_ item: CatalogItem, startImmediately: Bool) {

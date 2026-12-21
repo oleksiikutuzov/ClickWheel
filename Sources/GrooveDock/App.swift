@@ -1536,11 +1536,12 @@ private struct CatalogSearchView: View {
 
             if model.catalogSearching {
                 Spacer()
-                HStack {
-                    Spacer()
+                VStack(spacing: 12) {
                     ProgressView("Searching Apple Music catalog…")
-                    Spacer()
+                    Button("Cancel", action: model.cancelCatalogSearch)
+                        .glassButton()
                 }
+                .frame(maxWidth: .infinity)
                 Spacer()
             } else if model.catalogResults.isEmpty {
                 ContentUnavailableView(
@@ -1869,12 +1870,17 @@ struct GrooveDockApp: App {
 }
 
 @main enum GrooveDockEntry {
-    static func main() async {
-        if await AgentBridge.runHeadlessIfRequested(arguments: CommandLine.arguments) {
-            return
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        if AgentBridge.shouldRunHeadless(arguments: args) {
+            Task.detached(priority: .userInitiated) {
+                _ = await AgentBridge.runHeadlessIfRequested(arguments: args)
+                fflush(stdout)
+                fflush(stderr)
+                Foundation.exit(0)
+            }
+            dispatchMain()
         }
-        await MainActor.run {
-            GrooveDockApp.main()
-        }
+        GrooveDockApp.main()
     }
 }

@@ -387,26 +387,43 @@ enum Gamdl {
         return nil
     }
 
+    private static let catalogSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
     static func searchCatalog(term: String, entity: CatalogEntity, country: String? = nil, limit: Int = 24) async throws -> [CatalogItem] {
         let q = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         let cc = (country ?? storefront()).lowercased()
+        if let items = try? await fetchCatalog(query: q, entity: entity, country: cc, limit: limit) {
+            if !items.isEmpty || cc == "us" {
+                return items
+            }
+        }
+        return try await fetchCatalog(query: q, entity: entity, country: "us", limit: limit)
+    }
+
+    private static func fetchCatalog(query: String, entity: CatalogEntity, country: String, limit: Int) async throws -> [CatalogItem] {
         var comps = URLComponents(string: "https://itunes.apple.com/search")!
         comps.queryItems = [
-            URLQueryItem(name: "term", value: q),
+            URLQueryItem(name: "term", value: query),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: entity.apiEntity),
-            URLQueryItem(name: "country", value: cc),
+            URLQueryItem(name: "country", value: country),
             URLQueryItem(name: "limit", value: "\(max(1, min(50, limit)))")
         ]
         guard let url = comps.url else { return [] }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 12
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        req.timeoutInterval = 10
+        let (data, resp) = try await catalogSession.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "GrooveDock", code: 2, userInfo: [NSLocalizedDescriptionKey: "Apple Music catalog search returned HTTP \(http.statusCode)."])
         }
-        return try parseCatalogJSON(data, fallbackCountry: cc)
+        return try parseCatalogJSON(data, fallbackCountry: country)
     }
 
     // MARK: - Authentication
