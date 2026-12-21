@@ -945,6 +945,84 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
 
             // DRM-protected .m4p files are skipped
             XCTAssertTrue(archiveIdx.match(artist: "Artist X", albumArtist: "", album: "Album X", title: "Protected") == nil)
+
+            // ensurePermanentMacAudioFile reuses existing %02d-%02d, %d-%02d, %02d, and NFD Cyrillic files (no duplicates)
+            let srcDir = archiveRoot.appendingPathComponent("_src", isDirectory: true)
+            try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+            let fakeSrc = srcDir.appendingPathComponent("src.m4a")
+            try Data("new-audio".utf8).write(to: fakeSrc)
+
+            let glueDir = archiveRoot.appendingPathComponent("Bicep/Isles", isDirectory: true)
+            try fm.createDirectory(at: glueDir, withIntermediateDirectories: true)
+            let glueFile = glueDir.appendingPathComponent("01-02 Glue.m4a")
+            try Data("existing-glue".utf8).write(to: glueFile)
+
+            let glueTrack = IPodTrack(
+                id: 201, title: "Glue", artist: "Bicep", album: "Isles", albumArtist: "Bicep",
+                genre: "Electronic", composer: "", filetypeDesc: "", ipodPath: "", fileURL: fakeSrc, fileExists: true,
+                fileSize: 9, durationMs: 240000, trackNumber: 2, totalTracks: 10, discNumber: 1, totalDiscs: 1,
+                year: 2021, bitrateKbps: 800, sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+            )
+            let reusedGlue = try MusicAppBridge.ensurePermanentMacAudioFile(for: glueTrack, archiveRoot: archiveRoot)
+            XCTAssertEqual(reusedGlue?.lastPathComponent, "01-02 Glue.m4a")
+            let glueContents = try fm.contentsOfDirectory(atPath: glueDir.path)
+            XCTAssertEqual(glueContents.count, 1)
+
+            // Single-digit disc prefix "1-02 Title.m4a"
+            let rawDiscDir = archiveRoot.appendingPathComponent("Artist D/Album D", isDirectory: true)
+            try fm.createDirectory(at: rawDiscDir, withIntermediateDirectories: true)
+            let rawDiscFile = rawDiscDir.appendingPathComponent("1-02 Track D.m4a")
+            try Data("existing-d".utf8).write(to: rawDiscFile)
+            let rawDiscTrack = IPodTrack(
+                id: 202, title: "Track D", artist: "Artist D", album: "Album D", albumArtist: "Artist D",
+                genre: "", composer: "", filetypeDesc: "", ipodPath: "", fileURL: fakeSrc, fileExists: true,
+                fileSize: 9, durationMs: 180000, trackNumber: 2, totalTracks: 10, discNumber: 1, totalDiscs: 2,
+                year: 2020, bitrateKbps: 800, sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+            )
+            let reusedRawDisc = try MusicAppBridge.ensurePermanentMacAudioFile(for: rawDiscTrack, archiveRoot: archiveRoot)
+            XCTAssertEqual(reusedRawDisc?.lastPathComponent, "1-02 Track D.m4a")
+            XCTAssertEqual((try fm.contentsOfDirectory(atPath: rawDiscDir.path)).count, 1)
+
+            // Track-only "02 Track T.m4a"
+            let trackOnlyDir = archiveRoot.appendingPathComponent("Artist T/Album T", isDirectory: true)
+            try fm.createDirectory(at: trackOnlyDir, withIntermediateDirectories: true)
+            let trackOnlyFile = trackOnlyDir.appendingPathComponent("02 Track T.m4a")
+            try Data("existing-t".utf8).write(to: trackOnlyFile)
+            let trackOnly = IPodTrack(
+                id: 203, title: "Track T", artist: "Artist T", album: "Album T", albumArtist: "Artist T",
+                genre: "", composer: "", filetypeDesc: "", ipodPath: "", fileURL: fakeSrc, fileExists: true,
+                fileSize: 9, durationMs: 180000, trackNumber: 2, totalTracks: 10, discNumber: 1, totalDiscs: 1,
+                year: 2020, bitrateKbps: 800, sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+            )
+            let reusedTrackOnly = try MusicAppBridge.ensurePermanentMacAudioFile(for: trackOnly, archiveRoot: archiveRoot)
+            XCTAssertEqual(reusedTrackOnly?.lastPathComponent, "02 Track T.m4a")
+            XCTAssertEqual((try fm.contentsOfDirectory(atPath: trackOnlyDir.path)).count, 1)
+
+            // NFD Cyrillic reuse
+            let sashaTrack = IPodTrack(
+                id: 204, title: "Зі смертю під вінець".precomposedStringWithCanonicalMapping,
+                artist: "Sasha Boole", album: "Зі смертю під вінець - Single".precomposedStringWithCanonicalMapping,
+                albumArtist: "Sasha Boole", genre: "", composer: "", filetypeDesc: "", ipodPath: "",
+                fileURL: fakeSrc, fileExists: true, fileSize: 9, durationMs: 180000,
+                trackNumber: 1, totalTracks: 1, discNumber: 1, totalDiscs: 1,
+                year: 2022, bitrateKbps: 800, sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+            )
+            let reusedSasha = try MusicAppBridge.ensurePermanentMacAudioFile(for: sashaTrack, archiveRoot: archiveRoot)
+            XCTAssertEqual(reusedSasha?.lastPathComponent.precomposedStringWithCanonicalMapping, "01 Зі смертю під вінець.m4a".precomposedStringWithCanonicalMapping)
+            XCTAssertEqual((try fm.contentsOfDirectory(atPath: sashaDir.path)).count, 1)
+
+            // Fresh copy writes zero-padded "01-03 Fresh Song.m4a" and second call reuses it with zero duplicates
+            let freshTrack = IPodTrack(
+                id: 205, title: "Fresh Song", artist: "New Artist", album: "New Album", albumArtist: "New Artist",
+                genre: "", composer: "", filetypeDesc: "", ipodPath: "", fileURL: fakeSrc, fileExists: true,
+                fileSize: 9, durationMs: 180000, trackNumber: 3, totalTracks: 10, discNumber: 1, totalDiscs: 1,
+                year: 2025, bitrateKbps: 800, sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+            )
+            let copiedFresh = try MusicAppBridge.ensurePermanentMacAudioFile(for: freshTrack, archiveRoot: archiveRoot)
+            XCTAssertEqual(copiedFresh?.lastPathComponent, "01-03 Fresh Song.m4a")
+            let copiedFreshAgain = try MusicAppBridge.ensurePermanentMacAudioFile(for: freshTrack, archiveRoot: archiveRoot)
+            XCTAssertEqual(copiedFreshAgain?.lastPathComponent, "01-03 Fresh Song.m4a")
+            XCTAssertEqual((try fm.contentsOfDirectory(atPath: archiveRoot.appendingPathComponent("New Artist/New Album").path)).count, 1)
         } catch {
             fatalError("Archive index test failed: \(error)")
         }

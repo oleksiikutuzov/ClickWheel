@@ -875,6 +875,7 @@ enum MusicAppBridge {
         // 2. Import missing iPod tracks into Music.app Library (staging permanent Mac copy first if needed)
         if !plan.tracksToImportIntoMusicApp.isEmpty {
             let importTotal = plan.tracksToImportIntoMusicApp.count
+            let archiveIndex = indexLocalArchive(at: macArchiveRoot)
             var stagedImports = [(item: IPodTrackToImport, macFileURL: URL)]()
             for (idx, item) in plan.tracksToImportIntoMusicApp.enumerated() {
                 if isCancelled() {
@@ -885,7 +886,7 @@ enum MusicAppBridge {
                     message: "Copying iPod tracks to Mac (\(idx + 1)/\(importTotal)) · \(item.track.title)",
                     fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
                 ))
-                if let permanentURL = try ensurePermanentMacAudioFile(for: item.track, archiveRoot: macArchiveRoot) {
+                if let permanentURL = try ensurePermanentMacAudioFile(for: item.track, archiveRoot: macArchiveRoot, archiveIndex: archiveIndex) {
                     stagedImports.append((item, permanentURL))
                 }
                 completedUnits += 1
@@ -1076,26 +1077,46 @@ enum MusicAppBridge {
 
     // MARK: - Permanent Mac Archive Staging & AppleScript Helpers
 
-    private static func ensurePermanentMacAudioFile(for track: IPodTrack, archiveRoot: URL) throws -> URL? {
+    static func ensurePermanentMacAudioFile(
+        for track: IPodTrack,
+        archiveRoot: URL,
+        archiveIndex: LocalArchiveIndex? = nil
+    ) throws -> URL? {
         guard let srcURL = track.fileURL, FileManager.default.fileExists(atPath: srcURL.path) else { return nil }
+
+        // Reuse any matching file already in the local Mac archive (NFC/NFD, %02d-%02d, %d-%02d, %02d, bare title)
+        let idx = archiveIndex ?? indexLocalArchive(at: archiveRoot)
+        if let existing = idx.match(
+            artist: track.artist,
+            albumArtist: track.albumArtist,
+            album: track.album,
+            title: track.title
+        ) {
+            return existing
+        }
 
         let artistFolder = Conversion.component(track.effectiveAlbumArtist)
         let albumFolder = Conversion.component(track.album)
-        let discPrefix = track.totalDiscs > 1 && track.discNumber > 0 ? "\(track.discNumber)-" : ""
+        let safeTitle = Conversion.component(track.title)
         let trackPrefix = track.trackNumber > 0 ? String(format: "%02d ", track.trackNumber) : ""
+        let paddedDiscPrefix = (track.discNumber > 0 && track.trackNumber > 0) ? String(format: "%02d-", track.discNumber) : ""
+        let rawDiscPrefix = (track.discNumber > 0 && track.trackNumber > 0) ? "\(track.discNumber)-" : ""
         let ext = srcURL.pathExtension.isEmpty ? "m4a" : srcURL.pathExtension.lowercased()
         let destDir = archiveRoot
             .appendingPathComponent(artistFolder, isDirectory: true)
             .appendingPathComponent(albumFolder, isDirectory: true)
-        let preferredURL = destDir.appendingPathComponent(discPrefix + trackPrefix + Conversion.component(track.title) + "." + ext)
 
-        if FileManager.default.fileExists(atPath: preferredURL.path) {
-            return preferredURL
-        }
-        // Also check plain "<trackPrefix><title>.<ext>" written by Conversion.destination
-        let altURL = destDir.appendingPathComponent(trackPrefix + Conversion.component(track.title) + "." + ext)
-        if FileManager.default.fileExists(atPath: altURL.path) {
-            return altURL
+        let preferredURL = destDir.appendingPathComponent(paddedDiscPrefix + trackPrefix + safeTitle + "." + ext)
+        let candidates = [
+            preferredURL,
+            destDir.appendingPathComponent(rawDiscPrefix + trackPrefix + safeTitle + "." + ext),
+            destDir.appendingPathComponent(trackPrefix + safeTitle + "." + ext),
+            destDir.appendingPathComponent(safeTitle + "." + ext)
+        ]
+        for candidate in candidates {
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
         }
 
         try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
