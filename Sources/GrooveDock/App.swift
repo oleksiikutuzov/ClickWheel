@@ -223,6 +223,22 @@ struct ContentView: View {
         return "Classic iPod Manager & Apple Music Converter"
     }
 
+    private func sidebarCount(for item: DockSection) -> Int? {
+        switch item {
+        case .overview:
+            return nil
+        case .library:
+            return model.tracks.isEmpty ? nil : model.tracks.count
+        case .playlists:
+            return model.playlists.count > 1 ? (model.playlists.count - 1) : nil
+        case .addMusic:
+            let active = model.jobs.filter { ["Waiting", "Downloading", "Inspecting", "Converting", "Syncing iPod"].contains($0.state) }.count
+            return active > 0 ? active : nil
+        case .notes:
+            return model.notes.isEmpty ? nil : model.notes.count
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
@@ -230,29 +246,12 @@ struct ContentView: View {
                     HStack(spacing: 8) {
                         Label(item.rawValue, systemImage: item.icon)
                             .symbolRenderingMode(.hierarchical)
-                        Spacer()
-                        if item == .library, !model.tracks.isEmpty {
-                            Text("\(model.tracks.count)")
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        if let count = sidebarCount(for: item) {
+                            Text("\(count)")
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        } else if item == .playlists, model.playlists.count > 1 {
-                            Text("\(model.playlists.count - 1)")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        } else if item == .addMusic {
-                            let active = model.jobs.filter { ["Waiting", "Downloading", "Inspecting", "Converting", "Syncing iPod"].contains($0.state) }.count
-                            if active > 0 {
-                                Text("\(active)")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(.tint.opacity(0.18), in: Capsule())
-                                    .contentTransition(.numericText())
-                            }
-                        } else if item == .notes, !model.notes.isEmpty {
-                            Text("\(model.notes.count)")
-                                .font(.caption2.weight(.medium))
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                                 .contentTransition(.numericText())
                         }
