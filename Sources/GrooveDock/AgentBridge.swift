@@ -781,7 +781,7 @@ enum AgentBridge {
                 "result": [
                     "protocolVersion": clientVersion,
                     "capabilities": ["tools": [String: Any]()],
-                    "serverInfo": ["name": "groovedock", "version": "1.1.0"]
+                    "serverInfo": ["name": "groovedock", "version": "1.0.0"]
                 ]
             ]
 
