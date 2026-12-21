@@ -670,24 +670,56 @@ private struct OverviewView: View {
                                 }
                                 .glassButton()
                                 .disabled(model.running || model.tracks.isEmpty)
-
-                                Menu {
-                                    Button("Pull Star Ratings from Music.app → iPod", systemImage: "arrow.down.left.circle", action: model.pullRatingsFromMusicApp)
-                                    Button("Push iPod Plays & Ratings → Music.app", systemImage: "arrow.up.right.circle", action: model.pushRatingsAndPlaysToMusicApp)
-                                    Divider()
-                                    Button("Browse Music.app Playlists…", systemImage: "music.note.list") {
-                                        model.playlistSource = .musicApp
-                                        model.reloadMusicAppPlaylists()
-                                        model.section = .playlists
-                                    }
-                                } label: {
-                                    Label("Music.app Sync", systemImage: "arrow.left.arrow.right")
-                                }
-                                .glassButton()
-                                .disabled(model.running || model.tracks.isEmpty)
                             }
                         }
                         .padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(22)
+                    .surfaceCard(cornerRadius: 20)
+
+                    // Apple Music Library Bridge Card
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Label("Apple Music Library Bridge", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                        .font(.headline)
+                                        .symbolRenderingMode(.hierarchical)
+                                    if let syncedDate = model.lastMusicSyncDate {
+                                        Text("· Last synced \(syncedDate.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Text("Treats your iPod like an offline Apple Music download: imports missing tracks to Music.app, removes offline tracks deleted from your library, and syncs Click Wheel +plays, skips, Last Played, ★/Favorites & playlists.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            LiquidGlassBar(spacing: 10) {
+                                Button("Music.app Playlists") {
+                                    model.playlistSource = .musicApp
+                                    model.reloadMusicAppPlaylists()
+                                    model.section = .playlists
+                                }
+                                .glassButton()
+
+                                Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
+                                    model.syncWithMusicAppNow(silentIfUpToDate: false)
+                                }
+                                .glassButton(prominent: true)
+                                .disabled(model.running)
+                            }
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 16) {
+                            Toggle("Automatically sync on iPod connect & when downloading new music", isOn: $model.autoSyncMusicApp)
+                                .font(.callout)
+                            Spacer()
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(22)
@@ -969,7 +1001,7 @@ private struct LibraryView: View {
                         model.extractTracksToMac()
                     }.disabled(model.running || model.tracks.isEmpty)
                     if !model.selectedTrackIDs.isEmpty {
-                        Button("Delete", systemImage: "trash", role: .destructive) {
+                        Button("Remove from iPod", systemImage: "trash", role: .destructive) {
                             model.deleteTracksFromIPod(model.selectedTrackIDs)
                         }.disabled(model.running)
                     }
@@ -1100,7 +1132,7 @@ private struct TrackContextMenu: View {
                 }
             }
             Divider()
-            Button("Delete from iPod…", role: .destructive) {
+            Button("Remove Offline Copy from iPod…", role: .destructive) {
                 model.deleteTracksFromIPod(ids)
             }
         }

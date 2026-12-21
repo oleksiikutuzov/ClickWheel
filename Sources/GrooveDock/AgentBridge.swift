@@ -70,7 +70,7 @@ enum GrooveDockDeepLink: Equatable, Sendable {
 enum AgentBridge {
     static let queueChangedNotification = Notification.Name("local.groovedock.queueDidChange")
     static let cliCommands: Set<String> = [
-        "status", "library", "playlist", "search", "download", "queue", "enqueue", "mcp", "--mcp", "--cli", "--help", "-h", "help"
+        "status", "library", "playlist", "search", "download", "queue", "enqueue", "sync-music", "mcp", "--mcp", "--cli", "--help", "-h", "help"
     ]
 
     static func shouldRunHeadless(arguments: [String]) -> Bool {
@@ -421,6 +421,7 @@ enum AgentBridge {
         playlistName: String? = nil,
         soundCheck: Bool = true,
         overwrite: Bool = false,
+        syncMusicApp: Bool = false,
         onProgress: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> [String: Any] {
         guard !inputs.isEmpty else { throw agentError("Provide at least one Apple Music URL, search query, or local audio path.") }
@@ -544,6 +545,7 @@ enum AgentBridge {
 
         var ipodSummary: [String: Any] = ["pushed": false]
         var syncedPlaylists = [String]()
+        let addedToMusicApp = syncMusicApp ? ((try? MusicAppBridge.importFilesIntoMusicApp(convertedInfos))?.count ?? 0) : 0
 
         if let vol = targetIPod, IPod.isIPodVolume(vol) {
             onProgress("Syncing \(convertedInfos.count) track(s) to \(vol.lastPathComponent)…")
@@ -567,6 +569,10 @@ enum AgentBridge {
                     syncedPlaylists.append(m3u.name)
                 }
             }
+            if syncMusicApp {
+                let devInfo = IPod.deviceInfo(for: vol)
+                _ = try? MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: targetRoot, serialNumber: devInfo.serialNumber)
+            }
             ipodSummary = [
                 "pushed": true,
                 "volumePath": vol.path,
@@ -581,6 +587,7 @@ enum AgentBridge {
         return [
             "outputFolder": targetRoot.path,
             "trackCount": convertedInfos.count,
+            "addedToMusicApp": addedToMusicApp,
             "files": convertedInfos.map(\.url.path),
             "resolvedCatalogMatches": resolvedCatalog,
             "ipod": ipodSummary
@@ -702,6 +709,32 @@ enum AgentBridge {
         ]
     }
 
+    static func syncMusicLibraryPayload(volumeURL: URL? = nil, outputRoot: URL? = nil) throws -> [String: Any] {
+        guard let vol = volumeURL ?? IPod.connectedVolumes().first else {
+            throw agentError("No iPod is currently connected.")
+        }
+        let cwSync = try IPod.syncPlayCountsAndOTGDetailed(on: vol)
+        let devInfo = IPod.deviceInfo(for: vol)
+        let archive = outputRoot
+            ?? URL(fileURLWithPath: UserDefaults.standard.string(forKey: "output") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/GrooveDock").path)
+        let report = try MusicAppBridge.synchronizeWithMusicApp(
+            on: vol,
+            macArchiveRoot: archive,
+            serialNumber: devInfo.serialNumber,
+            freshClickWheelDeltas: cwSync.deltasByTrackID
+        )
+        return [
+            "volumePath": vol.path,
+            "importedToMusicApp": report.importedToMusicApp,
+            "removedFromIPod": report.removedFromIPod,
+            "musicPlaysAdded": report.musicPlaysAdded,
+            "musicRatingsUpdated": report.musicRatingsUpdated,
+            "ipodTracksUpdated": report.ipodTracksUpdated,
+            "playlistsMirrored": report.playlistsMirrored,
+            "summary": report.summaryBanner
+        ]
+    }
+
     // MARK: - Headless CLI Entrypoint
 
     static func runHeadlessIfRequested(arguments: [String]) async -> Bool {
@@ -774,6 +807,7 @@ enum AgentBridge {
                 let vol = flagValue("--volume", in: &args).map(URL.init(fileURLWithPath:))
                 let noPush = consumeFlag("--no-push", in: &args)
                 let noSC = consumeFlag("--no-soundcheck", in: &args)
+                let noMusicApp = consumeFlag("--no-music-app", in: &args)
                 let overwrite = consumeFlag("--overwrite", in: &args)
                 let quiet = consumeFlag("--json", in: &args)
                 let inputs = positional(in: args)
@@ -786,7 +820,8 @@ enum AgentBridge {
                     pushToIPod: !noPush,
                     playlistName: playlist,
                     soundCheck: !noSC,
-                    overwrite: overwrite
+                    overwrite: overwrite,
+                    syncMusicApp: !noMusicApp
                 ) { msg in
                     if !quiet { FileHandle.standardError.write(Data(("[GrooveDock] " + msg + "\n").utf8)) }
                 }
@@ -816,6 +851,10 @@ enum AgentBridge {
                     )
                     printJSON(result)
                 }
+
+            case "sync-music":
+                let vol = flagValue("--volume", in: &args).map(URL.init(fileURLWithPath:))
+                printJSON(try syncMusicLibraryPayload(volumeURL: vol))
 
             default:
                 throw agentError("Unknown command '\(cmd)'. Run with --help for usage.")
@@ -932,6 +971,16 @@ enum AgentBridge {
                         "autostart": ["type": "boolean", "description": "Open GrooveDock.app and start processing the queue immediately (default: false — quietly saves to queue for later)."]
                     ]
                 ]
+            ],
+            [
+                "name": "sync_music_library",
+                "description": "Lossless two-way bridge between the connected iPod and macOS Music.app: adds missing iPod tracks to Music.app, removes offline tracks deleted from Music.app, adds Click Wheel +N play/skip deltas, Last Played timestamps, star ratings & 5-star Favorites, and mirrors On-The-Go / iPod playlists.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "volume_path": ["type": "string", "description": "Optional explicit iPod mount path (auto-detected if omitted)."]
+                    ]
+                ]
             ]
         ]
     }
@@ -1023,12 +1072,14 @@ enum AgentBridge {
                     let push = (args["push_to_ipod"] as? Bool) ?? true
                     let playlist = args["playlist_name"] as? String
                     let overwrite = (args["overwrite"] as? Bool) ?? false
+                    let syncMusic = (args["sync_music_app"] as? Bool) ?? true
                     payload = try await downloadAndSync(
                         inputs: items,
                         entity: entity,
                         pushToIPod: push,
                         playlistName: playlist,
-                        overwrite: overwrite
+                        overwrite: overwrite,
+                        syncMusicApp: syncMusic
                     )
 
                 case "enqueue_in_app", "add_to_queue":
@@ -1042,6 +1093,10 @@ enum AgentBridge {
                         playlistName: playlist,
                         autostartInApp: autostart
                     )
+
+                case "sync_music_library":
+                    let vol = (args["volume_path"] as? String).map(URL.init(fileURLWithPath:))
+                    payload = try syncMusicLibraryPayload(volumeURL: vol)
 
                 default:
                     return [
@@ -1173,6 +1228,7 @@ enum AgentBridge {
           groovedock search <query> [--type album|song] [--limit <n>]
           groovedock download <url-or-query>... [--type album|song] [--preset ipod|alac|aac] [--playlist <name>] [--no-push] [--no-soundcheck] [--overwrite]
           groovedock queue [<url-or-query>...] [--type album|song] [--playlist <name>] [--autostart] [--list] [--clear]
+          groovedock sync-music [--volume <path>]
           groovedock mcp
         """
         FileHandle.standardOutput.write(Data((text + "\n").utf8))

@@ -549,6 +549,23 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let libPayload = try AgentBridge.libraryPayload(volumeURL: fakeIPod, query: "Boards")
         XCTAssertEqual(libPayload["matchedCount"] as? Int, 1)
 
+        // Verify atomic IPod.applyTrackTelemetry binary round-trip & mhla health
+        let preTelemetryLib = try IPod.loadLibrary(from: fakeIPod)
+        let bocTrackID = try XCTUnwrap(preTelemetryLib.tracks.first?.id)
+        let targetMacTime = IPod.macTimestamp(from: Date(timeIntervalSince1970: 1_750_000_000))
+        let patchedCount = try IPod.applyTrackTelemetry(
+            [bocTrackID: IPodTrackTelemetryPatch(playCount: 9, skipCount: 2, lastPlayedMac: targetMacTime, rating: 100)],
+            on: fakeIPod
+        )
+        XCTAssertEqual(patchedCount, 1)
+        let postTelemetryLib = try IPod.loadLibrary(from: fakeIPod)
+        let updatedBoc = try XCTUnwrap(postTelemetryLib.tracks.first)
+        XCTAssertEqual(updatedBoc.playCount, 9)
+        XCTAssertEqual(updatedBoc.skipCount, 2)
+        XCTAssertEqual(updatedBoc.lastPlayedMac, targetMacTime)
+        XCTAssertEqual(updatedBoc.rating, 100)
+        XCTAssertTrue(try IPod.scanHealth(on: fakeIPod).isHealthy)
+
         // MCP JSON-RPC 2.0 protocol verification
         let initReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
             "jsonrpc": "2.0",
@@ -572,8 +589,9 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
             "method": "tools/list"
         ]))
         let toolsList = try XCTUnwrap((listReply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        XCTAssertEqual(toolsList.count, 6)
+        XCTAssertEqual(toolsList.count, 7)
         XCTAssertTrue(toolsList.contains { $0["name"] as? String == "create_ipod_playlist" })
+        XCTAssertTrue(toolsList.contains { $0["name"] as? String == "sync_music_library" })
 
         let callReply = try XCTUnwrap(await AgentBridge.handleMCPRequest([
             "jsonrpc": "2.0",
@@ -723,5 +741,138 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/us/album/697194953")!), "album-697194953")
         XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/us/album/discovery/697194953?i=697195787")!), "song-697195787")
         XCTAssertEqual(Gamdl.canonicalCatalogKey(for: URL(string: "https://music.apple.com/gb/song/one-more-time/697195787")!), "song-697195787")
+
+        // Lossless two-way iPod <-> Music.app full library sync planner & ledger
+        let nowDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let olderDate = Date(timeIntervalSince1970: 1_740_000_000)
+        let nowMac = IPod.macTimestamp(from: nowDate)
+        XCTAssertEqual(Int(IPod.date(fromMacTimestamp: nowMac)?.timeIntervalSince1970 ?? 0), 1_750_000_000)
+
+        // Track 101: Previously synced at 2 plays / 4★; user played +3 on Click Wheel (2->5) AND +4 on iPhone (10->14), rated 5★ on Click Wheel
+        let tSynced = IPodTrack(
+            id: 101, title: "Veridis Quo", artist: "Daft Punk", album: "Discovery", albumArtist: "",
+            genre: "Electronic", composer: "", filetypeDesc: "", ipodPath: "", fileURL: URL(fileURLWithPath: "/tmp/101.m4a"), fileExists: true,
+            fileSize: 1000, durationMs: 344000, trackNumber: 11, totalTracks: 14, discNumber: 1, totalDiscs: 1,
+            year: 2001, bitrateKbps: 800, sampleRate: 44100, playCount: 5, rating: 100, lastPlayedMac: nowMac, dateAddedMac: 0,
+            skipCount: 2
+        )
+        // Track 102: Brand-new track on iPod (never in ledger, missing from Music.app) -> must be imported into Music.app
+        let tMissingFromMusic = IPodTrack(
+            id: 102, title: "Windswept Adan", artist: "Ichiko Aoba", album: "Windswept Adan", albumArtist: "",
+            genre: "Folk", composer: "", filetypeDesc: "", ipodPath: "", fileURL: URL(fileURLWithPath: "/tmp/102.m4a"), fileExists: true,
+            fileSize: 1000, durationMs: 240000, trackNumber: 1, totalTracks: 14, discNumber: 1, totalDiscs: 1,
+            year: 2020, bitrateKbps: 800, sampleRate: 44100, playCount: 4, rating: 100, lastPlayedMac: nowMac, dateAddedMac: 0,
+            skipCount: 1
+        )
+        // Track 103: Previously synced in ledger (had musicPersistentID "DEAD999"), now deleted from Music.app -> must be removed from iPod!
+        let tDeletedInMusic = IPodTrack(
+            id: 103, title: "Old Song", artist: "Old Artist", album: "Old Album", albumArtist: "",
+            genre: "Pop", composer: "", filetypeDesc: "", ipodPath: "", fileURL: URL(fileURLWithPath: "/tmp/103.m4a"), fileExists: true,
+            fileSize: 1000, durationMs: 180000, trackNumber: 1, totalTracks: 10, discNumber: 1, totalDiscs: 1,
+            year: 2010, bitrateKbps: 800, sampleRate: 44100, playCount: 1, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+        )
+
+        var devLedger = MusicDeviceLedger()
+        devLedger.tracksByKey[MusicDeviceLedger.key(for: 101)] = SyncedTrackBaseline(
+            ipodTrackID: 101,
+            dedupKey: MusicAppTrack.makeDedupKey(artist: "Daft Punk", album: "Discovery", title: "Veridis Quo"),
+            musicPersistentID: "ABCD0001",
+            ipodPlayCount: 2,
+            ipodSkipCount: 1,
+            ipodLastPlayedMac: IPod.macTimestamp(from: olderDate),
+            ipodRating: 80
+        )
+        devLedger.tracksByKey[MusicDeviceLedger.key(for: 103)] = SyncedTrackBaseline(
+            ipodTrackID: 103,
+            dedupKey: MusicAppTrack.makeDedupKey(artist: "Old Artist", album: "Old Album", title: "Old Song"),
+            musicPersistentID: "DEAD9999",
+            ipodPlayCount: 1,
+            ipodSkipCount: 0,
+            ipodLastPlayedMac: 0,
+            ipodRating: 0
+        )
+
+        let musicVeridis = MusicAppTrack(
+            id: "ABCD0001", title: "Veridis Quo", artist: "Daft Punk", album: "Discovery", albumArtist: "",
+            genre: "Electronic", year: 2001, trackNumber: 11, rating: 80, playCount: 14, localFileURL: nil,
+            skipCount: 3, lastPlayedDate: olderDate
+        )
+        let otgPlaylist = IPodPlaylist(id: 501, name: "On-The-Go 1", isMaster: false, isSmart: false, trackIDs: [101, 102])
+
+        let fullPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [tSynced, tMissingFromMusic, tDeletedInMusic],
+            ipodPlaylists: [otgPlaylist],
+            musicTracks: [musicVeridis],
+            musicPlaylists: [],
+            deviceLedger: devLedger
+        )
+
+        // 1) Deleted in Music.app -> removed from iPod
+        XCTAssertEqual(fullPlan.tracksToDeleteFromIPod.map(\.id), [103])
+        // 2) Missing from Music.app -> imported with initial plays, skips, 5★ favorited
+        XCTAssertEqual(fullPlan.tracksToImportIntoMusicApp.count, 1)
+        XCTAssertEqual(fullPlan.tracksToImportIntoMusicApp[0].track.id, 102)
+        XCTAssertEqual(fullPlan.tracksToImportIntoMusicApp[0].initialPlayCount, 4)
+        XCTAssertEqual(fullPlan.tracksToImportIntoMusicApp[0].initialSkipCount, 1)
+        XCTAssertTrue(fullPlan.tracksToImportIntoMusicApp[0].markFavorited)
+        // 3) Additive Click Wheel +3 plays (14 + 3 = 17) & +1 skip (3 + 1 = 4) & 5★ rating + Favorited
+        XCTAssertEqual(fullPlan.musicAppMutations.count, 1)
+        XCTAssertEqual(fullPlan.musicAppMutations[0].newPlayCount, 17)
+        XCTAssertEqual(fullPlan.musicAppMutations[0].newSkipCount, 4)
+        XCTAssertEqual(fullPlan.musicAppMutations[0].newRating, 100)
+        XCTAssertTrue(fullPlan.musicAppMutations[0].markFavorited)
+        // 4) Converged plays (17) & skips (4) also patch back onto iPod
+        XCTAssertEqual(fullPlan.ipodTelemetryPatches[101]?.playCount, 17)
+        XCTAssertEqual(fullPlan.ipodTelemetryPatches[101]?.skipCount, 4)
+        // 5) On-The-Go playlist mirrored to Music.app (excluding deleted track 103)
+        XCTAssertEqual(fullPlan.playlistsToMirrorToMusicApp.count, 1)
+        XCTAssertEqual(fullPlan.playlistsToMirrorToMusicApp[0].name, "On-The-Go 1")
+        XCTAssertEqual(fullPlan.playlistsToMirrorToMusicApp[0].orderedIPodTrackIDs, [101, 102])
+
+        // Guard: empty Music.app library must NEVER delete offline tracks from iPod
+        let emptyGuardPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [tDeletedInMusic],
+            ipodPlaylists: [],
+            musicTracks: [],
+            musicPlaylists: [],
+            deviceLedger: devLedger
+        )
+        XCTAssertTrue(emptyGuardPlan.tracksToDeleteFromIPod.isEmpty)
+
+        // Idempotency: re-running immediately after convergence produces zero mutations
+        var convergedDevLedger = MusicDeviceLedger()
+        convergedDevLedger.tracksByKey[MusicDeviceLedger.key(for: 101)] = fullPlan.convergedBaselinesByTrackID[101]
+        var convergedIPodTrack = tSynced
+        convergedIPodTrack.playCount = 17
+        convergedIPodTrack.skipCount = 4
+        var convergedMusicTrack = musicVeridis
+        convergedMusicTrack.playCount = 17
+        convergedMusicTrack.skipCount = 4
+        convergedMusicTrack.rating = 100
+        convergedMusicTrack.lastPlayedDate = nowDate
+        let idempotentPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [convergedIPodTrack],
+            ipodPlaylists: [],
+            musicTracks: [convergedMusicTrack],
+            musicPlaylists: [],
+            deviceLedger: convergedDevLedger
+        )
+        XCTAssertTrue(idempotentPlan.musicAppMutations.isEmpty)
+        XCTAssertTrue(idempotentPlan.ipodTelemetryPatches.isEmpty)
+        XCTAssertTrue(idempotentPlan.tracksToDeleteFromIPod.isEmpty)
+        XCTAssertTrue(idempotentPlan.tracksToImportIntoMusicApp.isEmpty)
+
+        // Ledger round-trip & purge on iPod-only offline removal
+        let tempLedgerFile = FileManager.default.temporaryDirectory.appendingPathComponent("gd-ledger-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempLedgerFile) }
+        let fakeVol = URL(fileURLWithPath: "/Volumes/TestIPod")
+        var ledger = MusicSyncLedger()
+        ledger.devices[MusicAppBridge.deviceKey(serialNumber: "SN123", volumeURL: fakeVol)] = devLedger
+        ledger.save(to: tempLedgerFile)
+        MusicAppBridge.purgeDeletedIPodTracksFromLedger(ids: [103], serialNumber: "SN123", volumeURL: fakeVol, ledgerURL: tempLedgerFile)
+        let reloadedLedger = MusicSyncLedger.load(from: tempLedgerFile)
+        let reloadedDev = reloadedLedger.devices["sn:SN123"]
+        XCTAssertTrue(reloadedDev?.tracksByKey[MusicDeviceLedger.key(for: 101)] != nil)
+        XCTAssertTrue(reloadedDev?.tracksByKey[MusicDeviceLedger.key(for: 103)] == nil)
     }
 }

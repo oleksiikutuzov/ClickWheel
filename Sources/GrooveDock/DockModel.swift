@@ -142,6 +142,10 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var autoSyncPinnedOnConnect: Bool {
         didSet { UserDefaults.standard.set(autoSyncPinnedOnConnect, forKey: "autoSyncPinnedOnConnect") }
     }
+    @Published var autoSyncMusicApp: Bool {
+        didSet { UserDefaults.standard.set(autoSyncMusicApp, forKey: "autoSyncMusicApp") }
+    }
+    @Published var lastMusicSyncDate: Date?
 
     // On-Device Apple Intelligence (FoundationModels) State
     @Published var intelligenceState: OnDeviceIntelligenceState = IntelligenceBridge.availability()
@@ -217,6 +221,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var runner: CommandRunner?
     private var stopping = false
     private var observers = [NSObjectProtocol]()
+    private var pendingClickWheelDeltas = [UInt32: IPodClickWheelDelta]()
 
     init() {
         preset = Preset(rawValue: UserDefaults.standard.string(forKey: "preset") ?? "") ?? .ipod
@@ -226,6 +231,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         overwrite = UserDefaults.standard.bool(forKey: "overwrite")
         autoSoundCheck = UserDefaults.standard.object(forKey: "autoSoundCheck") == nil ? true : UserDefaults.standard.bool(forKey: "autoSoundCheck")
         autoSyncPinnedOnConnect = UserDefaults.standard.object(forKey: "autoSyncPinnedOnConnect") == nil ? true : UserDefaults.standard.bool(forKey: "autoSyncPinnedOnConnect")
+        autoSyncMusicApp = UserDefaults.standard.object(forKey: "autoSyncMusicApp") == nil ? true : UserDefaults.standard.bool(forKey: "autoSyncMusicApp")
         if let savedPins = UserDefaults.standard.data(forKey: "pinnedPlaylistsJSON"),
            let decoded = try? JSONDecoder().decode([PinnedPlaylist].self, from: savedPins) {
             pinnedPlaylists = decoded
@@ -237,6 +243,9 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
 
         refreshIPod(initial: true)
+        if ipodVolume != nil {
+            runConnectSyncPipeline()
+        }
 
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -261,8 +270,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 guard let self else { return }
                 let hadIPod = self.ipodVolume != nil
                 self.refreshIPod()
-                if !hadIPod, self.ipodVolume != nil, self.autoSyncPinnedOnConnect, !self.pinnedPlaylists.isEmpty {
-                    self.syncPinnedPlaylistsNow(silentIfUpToDate: true)
+                if !hadIPod, self.ipodVolume != nil {
+                    self.runConnectSyncPipeline()
                 }
             }
         })
@@ -422,10 +431,22 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             stats = IPod.listeningStats(from: [])
             selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
             albumArtwork.removeAll(); loadingAlbumKeys.removeAll(); lyricsCache.removeAll()
+            lastMusicSyncDate = nil
             return
         }
         do {
-            if !running, let synced = try? IPod.syncPlayCountsAndOTG(on: vol), (synced.updatedTracks > 0 || synced.savedOTGPlaylists > 0) {
+            if !running, let synced = try? IPod.syncPlayCountsAndOTGDetailed(on: vol), (synced.updatedTracks > 0 || synced.savedOTGPlaylists > 0) {
+                for (tid, delta) in synced.deltasByTrackID {
+                    if var existing = pendingClickWheelDeltas[tid] {
+                        existing.deltaPlays &+= delta.deltaPlays
+                        existing.deltaSkips &+= delta.deltaSkips
+                        if delta.lastPlayedMac > existing.lastPlayedMac { existing.lastPlayedMac = delta.lastPlayedMac }
+                        if let r = delta.rating { existing.rating = r }
+                        pendingClickWheelDeltas[tid] = existing
+                    } else {
+                        pendingClickWheelDeltas[tid] = delta
+                    }
+                }
                 infoBanner = "Synced \(synced.updatedTracks) played track\(synced.updatedTracks == 1 ? "" : "s") and \(synced.savedOTGPlaylists) On-The-Go playlist\(synced.savedOTGPlaylists == 1 ? "" : "s")."
             }
             let lib = try IPod.loadLibrary(from: vol)
@@ -437,6 +458,8 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             }
             let info = IPod.deviceInfo(for: vol)
             deviceInfo = info
+            let dKey = MusicAppBridge.deviceKey(serialNumber: info.serialNumber, volumeURL: vol)
+            lastMusicSyncDate = MusicSyncLedger.load().devices[dKey]?.lastSyncedAt
             powerStatus = MusicAppBridge.readIPodPowerStatus(serialNumber: info.serialNumber)
             health = try? IPod.scanHealth(on: vol)
             snapshots = IPod.listSnapshots(on: vol)
@@ -1284,40 +1307,72 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         pinnedPlaylists.removeAll { $0.id == pin.id }
     }
 
-    func pullRatingsFromMusicApp() {
-        guard !running, let vol = ipodVolume else { return }
-        do {
-            let count = try MusicAppBridge.pullRatingsFromMusicApp(to: vol)
-            reloadIPodData()
-            infoBanner = count > 0
-                ? "Pulled star ratings from Music.app onto \(count) iPod song\(count == 1 ? "" : "s")."
-                : "iPod star ratings already match Music.app."
-        } catch {
-            message = error.localizedDescription
+    private func runConnectSyncPipeline() {
+        guard !running, ipodVolume != nil else { return }
+        let wantMusicBridge = autoSyncMusicApp
+        let wantPinned = autoSyncPinnedOnConnect && !pinnedPlaylists.isEmpty
+        guard wantMusicBridge || wantPinned else { return }
+
+        if wantMusicBridge {
+            syncWithMusicAppNow(silentIfUpToDate: true, chainPinnedPlaylists: wantPinned)
+        } else if wantPinned {
+            syncPinnedPlaylistsNow(silentIfUpToDate: true)
         }
     }
 
-    func pushRatingsAndPlaysToMusicApp() {
-        guard !running, !tracks.isEmpty else { return }
-        let snapshotTracks = tracks
-        running = true; message = ""
-        infoBanner = "Syncing Click Wheel ratings & play counts to Music.app…"
+    func syncWithMusicAppNow(silentIfUpToDate: Bool = false, chainPinnedPlaylists: Bool = false) {
+        guard !running, let vol = ipodVolume else { return }
+        let archiveRoot = output
+        let serial = deviceInfo?.serialNumber ?? IPod.deviceInfo(for: vol).serialNumber
+        let freshDeltas = pendingClickWheelDeltas
+
+        running = true; stopping = false; message = ""
+        if !silentIfUpToDate {
+            infoBanner = "Syncing iPod ↔ Music.app library, play counts, ratings & playlists…"
+        }
+
         Task {
-            defer { running = false }
             do {
-                let res = try await Task.detached(priority: .userInitiated) {
-                    try MusicAppBridge.pushIPodRatingsAndPlaysToMusicApp(ipodTracks: snapshotTracks)
+                let report = try await Task.detached(priority: .userInitiated) {
+                    try MusicAppBridge.synchronizeWithMusicApp(
+                        on: vol,
+                        macArchiveRoot: archiveRoot,
+                        serialNumber: serial,
+                        freshClickWheelDeltas: freshDeltas
+                    ) { status in
+                        Task { @MainActor in self.infoBanner = status }
+                    }
                 }.value
-                if res.ratingsUpdated == 0 && res.playsUpdated == 0 {
-                    infoBanner = "Music.app is already up to date with your iPod plays and ratings."
-                } else {
-                    infoBanner = "Updated Music.app: \(res.playsUpdated) play count\(res.playsUpdated == 1 ? "" : "s") and \(res.ratingsUpdated) star rating\(res.ratingsUpdated == 1 ? "" : "s")."
+
+                pendingClickWheelDeltas.removeAll()
+                running = false
+                reloadIPodData()
+                if playlistSource == .musicApp || !musicAppPlaylists.isEmpty {
+                    musicAppPlaylists = (try? MusicAppBridge.loadPlaylists()) ?? musicAppPlaylists
+                }
+                if report.hasChanges || !silentIfUpToDate {
+                    infoBanner = report.summaryBanner
                 }
             } catch {
-                infoBanner = ""
-                message = error.localizedDescription
+                running = false
+                if !silentIfUpToDate {
+                    infoBanner = ""
+                    message = error.localizedDescription
+                }
+            }
+
+            if chainPinnedPlaylists, !stopping, !pinnedPlaylists.isEmpty {
+                syncPinnedPlaylistsNow(silentIfUpToDate: true)
             }
         }
+    }
+
+    func pullRatingsFromMusicApp() {
+        syncWithMusicAppNow(silentIfUpToDate: false)
+    }
+
+    func pushRatingsAndPlaysToMusicApp() {
+        syncWithMusicAppNow(silentIfUpToDate: false)
     }
 
     func syncMusicAppPlaylist(_ mpl: MusicAppPlaylist) {
@@ -1537,19 +1592,21 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     func deleteTracksFromIPod(_ ids: Set<UInt32>) {
         guard !running, !ids.isEmpty, let vol = ipodVolume else { return }
         let alert = NSAlert()
-        alert.messageText = "Delete \(ids.count) song\(ids.count == 1 ? "" : "s") from \(vol.lastPathComponent)?"
-        alert.informativeText = "This removes the selected songs from iTunesDB, playlists, and iPod_Control/Music."
+        alert.messageText = "Remove \(ids.count) offline song\(ids.count == 1 ? "" : "s") from \(vol.lastPathComponent)?"
+        alert.informativeText = "This frees up space on your iPod while keeping the songs in your Apple Music library."
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Remove from iPod")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         if let playing = playingTrackID, ids.contains(playing) { stopPlayback() }
         do {
+            let serial = deviceInfo?.serialNumber ?? ""
             let count = try IPod.deleteTracks(ids: ids, from: vol, deleteFiles: true)
+            MusicAppBridge.purgeDeletedIPodTracksFromLedger(ids: ids, serialNumber: serial, volumeURL: vol)
             selectedTrackIDs.subtract(ids)
             reloadIPodData()
-            infoBanner = "Deleted \(count) song\(count == 1 ? "" : "s") from \(vol.lastPathComponent)."
+            infoBanner = "Removed \(count) offline song\(count == 1 ? "" : "s") from \(vol.lastPathComponent) (kept in Apple Music)."
         } catch { message = error.localizedDescription }
     }
 
@@ -1877,6 +1934,14 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 reloadIPodData()
                 let agg = IPodSyncResult(added: totalAdded, overwritten: totalOverwritten, skipped: totalSkipped, totalTracks: finalSongCount)
                 infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: agg)
+                if autoSyncMusicApp {
+                    let archiveRoot = output
+                    let serial = deviceInfo?.serialNumber ?? ""
+                    _ = try? await Task.detached(priority: .utility) {
+                        try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                    }.value
+                    reloadIPodData()
+                }
             } catch {
                 infoBanner = stopping ? "iPod transfer cancelled." : ""
                 if !stopping { message = error.localizedDescription }
@@ -1933,6 +1998,14 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 } else {
                     reloadIPodData()
                     infoBanner = formatIPodSummary(volumeName: vol.lastPathComponent, result: synced.result)
+                }
+                if autoSyncMusicApp {
+                    let archiveRoot = output
+                    let serial = deviceInfo?.serialNumber ?? ""
+                    _ = try? await Task.detached(priority: .utility) {
+                        try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                    }.value
+                    reloadIPodData()
                 }
             } catch {
                 infoBanner = stopping ? "iPod transfer cancelled." : ""
@@ -2213,6 +2286,13 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                     jobs[index].convertedFiles = outputs
                     jobs[index].output = outputs.count == 1 ? outputs[0] : outputs.first?.deletingLastPathComponent()
 
+                    if autoSyncMusicApp && !convertedInfos.isEmpty {
+                        let itemsForMusic = convertedInfos
+                        _ = try? await Task.detached(priority: .utility) {
+                            try MusicAppBridge.importFilesIntoMusicApp(itemsForMusic)
+                        }.value
+                    }
+
                     if let vol = targetIPod {
                         jobs[index].state = "Syncing iPod"
                         let synced = try await syncTracksToIPodWithIDs(convertedInfos, volume: vol, overwrite: allowOverwrite) { done, total, title in
@@ -2281,6 +2361,14 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 }
                 if let temporary { try? FileManager.default.removeItem(at: temporary) }
                 if let stagingDir { try? FileManager.default.removeItem(at: stagingDir) }
+            }
+            if let vol = targetIPod, autoSyncMusicApp, !stopping {
+                let archiveRoot = root
+                let serial = deviceInfo?.serialNumber ?? ""
+                _ = try? await Task.detached(priority: .utility) {
+                    try MusicAppBridge.synchronizeWithMusicApp(on: vol, macArchiveRoot: archiveRoot, serialNumber: serial)
+                }.value
+                reloadIPodData()
             }
             runner = nil; running = false
             if notifications && !stopping {

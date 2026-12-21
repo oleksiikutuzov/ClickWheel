@@ -71,6 +71,20 @@ struct IPodTrackMetadataPatch: Equatable, Sendable {
     var soundCheck: UInt32?
 }
 
+struct IPodTrackTelemetryPatch: Equatable, Sendable {
+    var playCount: UInt32?
+    var skipCount: UInt32?
+    var lastPlayedMac: UInt32?
+    var rating: UInt8?
+}
+
+struct IPodClickWheelDelta: Equatable, Sendable {
+    var deltaPlays: UInt32
+    var deltaSkips: UInt32
+    var lastPlayedMac: UInt32
+    var rating: UInt8?
+}
+
 struct IPodRankedStat: Identifiable, Equatable, Sendable {
     var id: String { "\(title)|\(subtitle)" }
     var title: String
@@ -156,6 +170,16 @@ struct IPodNote: Identifiable, Equatable, Sendable {
 enum IPod {
     static let macEpochOffset: UInt32 = 2_082_844_800
     private static let audioExtensions: Set<String> = ["m4a", "mp4", "aac", "mp3", "wav", "alac", "aiff", "aif"]
+
+    static func date(fromMacTimestamp macTimestamp: UInt32) -> Date? {
+        guard macTimestamp > macEpochOffset else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(macTimestamp - macEpochOffset))
+    }
+
+    static func macTimestamp(from date: Date) -> UInt32 {
+        let secs = Int64(date.timeIntervalSince1970.rounded()) + Int64(macEpochOffset)
+        return secs > 0 ? UInt32(clamping: secs) : 0
+    }
 
     static func connectedVolumes() -> [URL] {
         let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsInternalKey]
@@ -760,6 +784,55 @@ enum IPod {
         return count
     }
 
+    @discardableResult
+    static func applyTrackTelemetry(_ patchesByTrackID: [UInt32: IPodTrackTelemetryPatch], on volumeURL: URL) throws -> Int {
+        guard !patchesByTrackID.isEmpty else { return 0 }
+        let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return 0 }
+        let originalData = try Data(contentsOf: dbURL)
+        var parsed = try parseDatabase(originalData)
+        guard let secIdx = parsed.trackSectionIndex else { return 0 }
+
+        var count = 0
+        let macNow = currentMacTime()
+        for entry in scanOrderedMhitOffsets(in: parsed.sections[secIdx]) {
+            guard let patch = patchesByTrackID[entry.trackID] else { continue }
+            let pos = entry.offset
+            let hLen = Int(parsed.sections[secIdx].readUInt32LE(at: pos + 4))
+            guard hLen >= 92, pos + hLen <= parsed.sections[secIdx].count else { continue }
+
+            var changed = false
+            if let plays = patch.playCount, parsed.sections[secIdx].readUInt32LE(at: pos + 80) != plays {
+                parsed.sections[secIdx].writeUInt32LE(plays, at: pos + 80)
+                parsed.sections[secIdx].writeUInt32LE(plays, at: pos + 84)
+                if plays > 0 && hLen >= 180 { parsed.sections[secIdx][pos + 178] = 1 }
+                changed = true
+            }
+            if let lastPlayed = patch.lastPlayedMac, lastPlayed > 0, parsed.sections[secIdx].readUInt32LE(at: pos + 88) != lastPlayed {
+                parsed.sections[secIdx].writeUInt32LE(lastPlayed, at: pos + 88)
+                if hLen >= 180 { parsed.sections[secIdx][pos + 178] = 1 }
+                changed = true
+            }
+            if let skips = patch.skipCount, hLen >= 164, parsed.sections[secIdx].readUInt32LE(at: pos + 156) != skips {
+                parsed.sections[secIdx].writeUInt32LE(skips, at: pos + 156)
+                changed = true
+            }
+            if let r = patch.rating, r <= 100, parsed.sections[secIdx][pos + 31] != r {
+                parsed.sections[secIdx][pos + 31] = r
+                changed = true
+            }
+            if changed {
+                parsed.sections[secIdx].writeUInt32LE(macNow, at: pos + 32)
+                count += 1
+            }
+        }
+
+        guard count > 0 else { return 0 }
+        ensureDefaultBackup(originalData: originalData, itunesDir: itunesDir)
+        try writeDatabaseAtomically(assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: parsed.sections), to: dbURL, in: itunesDir)
+        return count
+    }
+
     static func deletePlaylist(id: UInt64, on volumeURL: URL) throws {
         let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
         let originalData = try Data(contentsOf: dbURL)
@@ -808,18 +881,29 @@ enum IPod {
     // MARK: - Sync Play Counts & On-The-Go Playlists
 
     static func syncPlayCountsAndOTG(on volumeURL: URL) throws -> (updatedTracks: Int, savedOTGPlaylists: Int) {
+        let detailed = try syncPlayCountsAndOTGDetailed(on: volumeURL)
+        return (detailed.updatedTracks, detailed.savedOTGPlaylists)
+    }
+
+    static func syncPlayCountsAndOTGDetailed(on volumeURL: URL) throws -> (
+        updatedTracks: Int,
+        savedOTGPlaylists: Int,
+        deltasByTrackID: [UInt32: IPodClickWheelDelta],
+        createdOTGPlaylistNames: [String]
+    ) {
         let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
-        guard FileManager.default.fileExists(atPath: dbURL.path) else { return (0, 0) }
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return (0, 0, [:], []) }
 
         let plcURL = resolveCaseInsensitiveChild(in: itunesDir, named: "Play Counts")
         let otgFiles = findOTGFiles(in: itunesDir)
-        guard plcURL != nil || !otgFiles.isEmpty else { return (0, 0) }
+        guard plcURL != nil || !otgFiles.isEmpty else { return (0, 0, [:], []) }
 
         let originalData = try Data(contentsOf: dbURL)
         var parsed = try parseDatabase(originalData)
-        guard let trackSecIdx = parsed.trackSectionIndex else { return (0, 0) }
+        guard let trackSecIdx = parsed.trackSectionIndex else { return (0, 0, [:], []) }
 
         var updatedTrackCount = 0
+        var deltasByTrackID = [UInt32: IPodClickWheelDelta]()
         let orderedOffsets = scanOrderedMhitOffsets(in: parsed.sections[trackSecIdx])
 
         if let plcURL, let plcData = try? Data(contentsOf: plcURL), plcData.count >= 16 {
@@ -839,6 +923,7 @@ enum IPod {
 
                     if deltaPlays > 0 || lastPlayed > 0 || rating > 0 || deltaSkips > 0 || bookmark > 0 {
                         let mPos = orderedOffsets[i].offset
+                        let tid = orderedOffsets[i].trackID
                         let mHeader = Int(parsed.sections[trackSecIdx].readUInt32LE(at: mPos + 4))
                         if deltaPlays > 0 {
                             let cur = parsed.sections[trackSecIdx].readUInt32LE(at: mPos + 80)
@@ -852,8 +937,9 @@ enum IPod {
                         if bookmark > 0 {
                             parsed.sections[trackSecIdx].writeUInt32LE(bookmark, at: mPos + 108)
                         }
-                        if rating > 0 && rating <= 100 {
-                            parsed.sections[trackSecIdx][mPos + 31] = UInt8(rating)
+                        let validRating: UInt8? = (rating > 0 && rating <= 100) ? UInt8(rating) : nil
+                        if let validRating {
+                            parsed.sections[trackSecIdx][mPos + 31] = validRating
                         }
                         if deltaSkips > 0, mHeader >= 164 {
                             let curSkip = parsed.sections[trackSecIdx].readUInt32LE(at: mPos + 156)
@@ -862,6 +948,12 @@ enum IPod {
                         if lastSkip > 0, mHeader >= 164 {
                             parsed.sections[trackSecIdx].writeUInt32LE(lastSkip, at: mPos + 160)
                         }
+                        deltasByTrackID[tid] = IPodClickWheelDelta(
+                            deltaPlays: deltaPlays,
+                            deltaSkips: deltaSkips,
+                            lastPlayedMac: lastPlayed,
+                            rating: validRating
+                        )
                         updatedTrackCount += 1
                     }
                 }
@@ -875,6 +967,7 @@ enum IPod {
         }
 
         var newOTGPlaylists = [Data]()
+        var createdOTGNames = [String]()
         let macNow = currentMacTime()
         for otgFile in otgFiles {
             guard let otgData = try? Data(contentsOf: otgFile), otgData.count >= 20, otgData.readASCII(at: 0) == "mhpo" else { continue }
@@ -890,8 +983,10 @@ enum IPod {
                 }
             }
             if !tids.isEmpty {
+                let otgName = "On-The-Go \(nextOTGNumber)"
                 let plid = nextDBID(seed: UInt32(nextOTGNumber), timestamp: macNow)
-                newOTGPlaylists.append(makePlaylistMhyp(name: "On-The-Go \(nextOTGNumber)", playlistID: plid, isMaster: false, trackIDs: tids, orderSeed: &parsed.maxPlaylistOrderID, macNow: macNow))
+                newOTGPlaylists.append(makePlaylistMhyp(name: otgName, playlistID: plid, isMaster: false, trackIDs: tids, orderSeed: &parsed.maxPlaylistOrderID, macNow: macNow))
+                createdOTGNames.append(otgName)
                 nextOTGNumber += 1
             }
         }
@@ -915,7 +1010,7 @@ enum IPod {
 
         if let plcURL { try? FileManager.default.removeItem(at: plcURL) }
         for otg in otgFiles { try? FileManager.default.removeItem(at: otg) }
-        return (updatedTrackCount, newOTGPlaylists.count)
+        return (updatedTrackCount, newOTGPlaylists.count, deltasByTrackID, createdOTGNames)
     }
 
     // MARK: - Repair & Rebuild
