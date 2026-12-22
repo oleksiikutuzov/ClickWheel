@@ -1333,6 +1333,17 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let preSyncSnap = try XCTUnwrap(IPod.createSnapshotIfChanged(on: autoIPod, label: "pre-sync", now: base.addingTimeInterval(51 * 3600)))
         XCTAssertTrue(preSyncSnap.isAutomaticBackup)
         XCTAssertTrue(preSyncSnap.name.hasSuffix("-pre-sync.bak"))
+
+        // Live deviceInfo capacity & audioBytes reflect newly written files without URL cache staleness
+        let infoBefore = IPod.deviceInfo(for: autoIPod)
+        XCTAssertTrue(infoBefore.totalBytes > 0)
+        XCTAssertTrue(infoBefore.freeBytes > 0)
+        let f00Dir = autoIPod.appendingPathComponent("iPod_Control/Music/F00")
+        try fm.createDirectory(at: f00Dir, withIntermediateDirectories: true)
+        let audioPayload = Data(repeating: 7, count: 4096)
+        try audioPayload.write(to: f00Dir.appendingPathComponent("ABCD.m4a"))
+        let infoAfter = IPod.deviceInfo(for: autoIPod)
+        XCTAssertEqual(infoAfter.audioBytes, infoBefore.audioBytes + Int64(audioPayload.count))
     }
 
     func testTelemetryPayloadAndPrivacy() throws {

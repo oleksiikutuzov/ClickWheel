@@ -205,11 +205,14 @@ enum IPod {
     // MARK: - Device Info & Health
 
     static func deviceInfo(for volumeURL: URL) -> IPodDeviceInfo {
-        let vals = try? volumeURL.resourceValues(forKeys: [.volumeNameKey, .volumeLocalizedFormatDescriptionKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        var freshURL = URL(fileURLWithPath: volumeURL.path)
+        freshURL.removeAllCachedResourceValues()
+        let vals = try? freshURL.resourceValues(forKeys: [.volumeNameKey, .volumeLocalizedFormatDescriptionKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        let fsAttrs = try? FileManager.default.attributesOfFileSystem(forPath: volumeURL.path)
         let name = vals?.volumeName ?? volumeURL.lastPathComponent
         let fs = vals?.volumeLocalizedFormatDescription ?? "USB Storage"
-        let total = Int64(vals?.volumeTotalCapacity ?? 0)
-        let free = Int64(vals?.volumeAvailableCapacity ?? 0)
+        let total = (fsAttrs?[.systemSize] as? NSNumber)?.int64Value ?? Int64(vals?.volumeTotalCapacity ?? 0)
+        let free = (fsAttrs?[.systemFreeSize] as? NSNumber)?.int64Value ?? Int64(vals?.volumeAvailableCapacity ?? 0)
 
         var audioBytes: Int64 = 0
         if let control = resolveCaseInsensitiveChild(in: volumeURL, named: "iPod_Control"),
