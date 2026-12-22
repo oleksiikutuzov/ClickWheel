@@ -1004,7 +1004,7 @@ enum AgentBridge {
                 "result": [
                     "protocolVersion": clientVersion,
                     "capabilities": ["tools": [String: Any]()],
-                    "serverInfo": ["name": "clickwheel", "version": "1.2.4"]
+                    "serverInfo": ["name": "clickwheel", "version": "1.2.5"]
                 ]
             ]
 
