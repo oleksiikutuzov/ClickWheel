@@ -250,6 +250,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     private var runner: CommandRunner?
     private var syncCancelToken: SyncCancelToken?
     private var ipodReloadGeneration = 0
+    private var lastReportedIPodPath: String?
     private var stopping = false
     private var observers = [NSObjectProtocol]()
     private var pendingClickWheelDeltas = [UInt32: IPodClickWheelDelta]()
@@ -290,6 +291,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
 
         refreshIPod(initial: true, chainConnectSync: true)
+        Telemetry.send("TelemetryDeck.Session.started")
 
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -502,6 +504,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     func reloadIPodData(chainConnectSync: Bool = false) {
         guard let vol = ipodVolume else {
             loadingIPod = false
+            lastReportedIPodPath = nil
             deviceInfo = nil; powerStatus = nil; tracks = []; playlists = []; health = nil; snapshots = []; showAllSnapshots = false; notes = []
             stats = IPod.listeningStats(from: [])
             selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
@@ -578,6 +581,16 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                     self.selectedPlaylistID = self.playlists.first?.id
                 }
                 self.deviceInfo = snapshot.info
+                if vol.path != self.lastReportedIPodPath {
+                    self.lastReportedIPodPath = vol.path
+                    Telemetry.send(
+                        "ClickWheel.iPod.connected",
+                        parameters: [
+                            "model": Telemetry.coarseIPodModel(from: snapshot.info.modelNumber),
+                            "filesystem": snapshot.info.fileSystem
+                        ]
+                    )
+                }
                 self.lastMusicSyncDate = snapshot.lastMusicSyncDate
                 self.powerStatus = snapshot.power
                 self.health = snapshot.health
@@ -1552,6 +1565,10 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                 if report.hasChanges || !silentIfUpToDate {
                     infoBanner = report.summaryBanner
                 }
+                Telemetry.send(
+                    "ClickWheel.MusicApp.synced",
+                    parameters: ["hadChanges": report.hasChanges ? "true" : "false"]
+                )
             } catch {
                 let wasCancelled = error is CancellationError || stopping
                 bannerProgress = nil
@@ -2049,6 +2066,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
             _ = try? IPod.createSnapshotIfChanged(on: vol, label: "pre-restore")
             try IPod.restoreSnapshot(snapshot, on: vol)
             reloadIPodData()
+            Telemetry.send("ClickWheel.Snapshot.restored")
             infoBanner = "Restored database from '\(snapshot.name)'."
         } catch { message = error.localizedDescription }
     }
@@ -2747,6 +2765,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
 
         running = true
         installingUpdate = true
+        Telemetry.send("ClickWheel.Update.installed", parameters: ["targetVersion": manifest.version])
         message = ""
         bannerProgress = 0
         infoBanner = "Downloading ClickWheel \(UpdateManifest.cleanVersion(manifest.version))…"

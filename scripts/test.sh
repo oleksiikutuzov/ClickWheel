@@ -10,6 +10,7 @@ swiftc -parse-as-library -module-cache-path "$PWD/.build/module-cache" \
   Sources/ClickWheel/MusicAppBridge.swift \
   Sources/ClickWheel/IntelligenceBridge.swift \
   Sources/ClickWheel/Updater.swift \
+  Sources/ClickWheel/Telemetry.swift \
   Tests/ClickWheelTests/ConverterTests.swift \
   -o .build/converter-tests
 .build/converter-tests

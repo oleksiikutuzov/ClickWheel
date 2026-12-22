@@ -2764,6 +2764,14 @@ private struct NoIPodView: View {
     }
 }
 
+private struct TelemetryMenuToggle: View {
+    @AppStorage(Telemetry.enabledDefaultsKey) private var telemetryEnabled = true
+
+    var body: some View {
+        Toggle("Share Anonymous Usage Data", isOn: $telemetryEnabled)
+    }
+}
+
 struct ClickWheelApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
@@ -2774,6 +2782,8 @@ struct ClickWheelApp: App {
                     Button("Check for Updates…") {
                         NotificationCenter.default.post(name: Updater.checkForUpdatesNotification, object: nil)
                     }
+                    Divider()
+                    TelemetryMenuToggle()
                 }
             }
     }

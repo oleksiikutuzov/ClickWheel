@@ -19,7 +19,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testAgentConnectorAndMCP()
         tests.testMusicAppDiffPowerAndIntelligenceParsers()
         try tests.testSnapshotManagementAndPruning()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers, snapshot management")
+        try tests.testTelemetryPayloadAndPrivacy()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers, snapshot management, telemetry")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -1332,5 +1333,58 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let preSyncSnap = try XCTUnwrap(IPod.createSnapshotIfChanged(on: autoIPod, label: "pre-sync", now: base.addingTimeInterval(51 * 3600)))
         XCTAssertTrue(preSyncSnap.isAutomaticBackup)
         XCTAssertTrue(preSyncSnap.name.hasSuffix("-pre-sync.bak"))
+    }
+
+    func testTelemetryPayloadAndPrivacy() throws {
+        let suiteName = "test.clickwheel.telemetry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Opt-out and environment guards
+        XCTAssertTrue(Telemetry.isEnabled(defaults: defaults, environment: [:]))
+        XCTAssertFalse(Telemetry.isEnabled(defaults: defaults, environment: ["DO_NOT_TRACK": "1"]))
+        XCTAssertFalse(Telemetry.isEnabled(defaults: defaults, environment: ["CLICKWHEEL_DISABLE_TELEMETRY": "1"]))
+        defaults.set(false, forKey: Telemetry.enabledDefaultsKey)
+        XCTAssertFalse(Telemetry.isEnabled(defaults: defaults, environment: [:]))
+        defaults.set(true, forKey: Telemetry.enabledDefaultsKey)
+        XCTAssertTrue(Telemetry.isEnabled(defaults: defaults, environment: [:]))
+
+        // Anonymous hashed install ID is stable, 64-char lowercase hex, and never raw UUID
+        let user1 = Telemetry.anonymousClientUser(defaults: defaults)
+        let user2 = Telemetry.anonymousClientUser(defaults: defaults)
+        let rawUUID = try XCTUnwrap(defaults.string(forKey: Telemetry.installIDDefaultsKey))
+        XCTAssertEqual(user1, user2)
+        XCTAssertEqual(user1.count, 64)
+        XCTAssertNotEqual(user1, rawUUID)
+        XCTAssertTrue(user1.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) })
+
+        // Coarse iPod model sanitization
+        XCTAssertEqual(Telemetry.coarseIPodModel(from: " m9282 "), "M9282")
+        XCTAssertEqual(Telemetry.coarseIPodModel(from: ""), "unknown")
+        XCTAssertEqual(Telemetry.coarseIPodModel(from: "TOO_LONG_SERIAL_OR_MODEL_NAME"), "unknown")
+
+        // Endpoint & flat TelemetryDeck v3 JSON array format
+        XCTAssertEqual(Telemetry.ingestURL.absoluteString, "https://nom.telemetrydeck.com/v3/com.oleksiikutuzov/")
+        let fixedDate = Date(timeIntervalSince1970: 1_766_361_600)
+        let data = try Telemetry.encodeSignals(
+            "TelemetryDeck.Session.started",
+            parameters: ["model": "M9282", "custom key": "ok"],
+            clientUser: user1,
+            sessionID: "11111111-1111-1111-1111-111111111111",
+            isTestMode: true,
+            receivedAt: fixedDate
+        )
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: String]])
+        XCTAssertEqual(decoded.count, 1)
+        let item = decoded[0]
+        XCTAssertEqual(item["appID"], "062BC3A5-3652-4BE3-927D-5EC7C24E3F6C")
+        XCTAssertEqual(item["type"], "TelemetryDeck.Session.started")
+        XCTAssertEqual(item["clientUser"], user1)
+        XCTAssertEqual(item["sessionID"], "11111111-1111-1111-1111-111111111111")
+        XCTAssertEqual(item["isTestMode"], "true")
+        XCTAssertEqual(item["TelemetryDeck.Device.operatingSystem"], "macOS")
+        XCTAssertEqual(item["model"], "M9282")
+        XCTAssertEqual(item["custom_key"], "ok")
+        XCTAssertTrue(item["receivedAt"] != nil)
     }
 }
