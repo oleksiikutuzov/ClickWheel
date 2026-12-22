@@ -158,6 +158,15 @@ struct IPodBackupSnapshot: Identifiable, Equatable, Sendable {
     var url: URL
     var date: Date
     var sizeBytes: Int64
+
+    var isInitialBackup: Bool {
+        let filename = url.lastPathComponent
+        return filename == "iTunesDB.clickwheel.bak" || filename == "iTunesDB.groovedock.bak"
+    }
+
+    var isAutomaticBackup: Bool {
+        IPod.isAutomaticSnapshotFilename(url.lastPathComponent)
+    }
 }
 
 struct IPodNote: Identifiable, Equatable, Sendable {
@@ -672,6 +681,9 @@ enum IPod {
 
         guard removedCount > 0 else { return 0 }
         ensureDefaultBackup(originalData: originalData, itunesDir: itunesDir)
+        if deleteFiles {
+            _ = try? createSnapshotIfChanged(on: volumeURL, label: "pre-delete")
+        }
         let finalData = assembleDatabase(mhbdHeader: parsed.mhbdHeader, sections: updatedSections)
         try writeDatabaseAtomically(finalData, to: dbURL, in: itunesDir)
 
@@ -1022,7 +1034,7 @@ enum IPod {
         orphanInfos: [(url: URL, info: MediaInfo)],
         deleteUnreadableOrphans: [URL] = []
     ) throws -> (prunedDead: Int, recoveredOrphans: Int, syncedOTG: Int) {
-        _ = try? createSnapshot(on: volumeURL, label: "pre-repair")
+        _ = try? createSnapshotIfChanged(on: volumeURL, label: "pre-repair")
         let otgSync = try syncPlayCountsAndOTG(on: volumeURL)
         let report = try scanHealth(on: volumeURL)
         let pruned = try deleteTracks(ids: Set(report.missingTrackIDs), from: volumeURL, deleteFiles: false)
@@ -1115,8 +1127,17 @@ enum IPod {
         return (copied, skipped)
     }
 
+    static let maxAutomaticSnapshots = 20
+    static let automaticSnapshotLabels: Set<String> = ["auto", "pre-repair", "pre-restore", "pre-sync", "pre-delete"]
+    static let dailyAutoSnapshotInterval: TimeInterval = 24 * 60 * 60
+
+    static func isAutomaticSnapshotFilename(_ filename: String) -> Bool {
+        let lower = filename.lowercased()
+        return automaticSnapshotLabels.contains { lower.hasSuffix("-\($0).bak") }
+    }
+
     @discardableResult
-    static func createSnapshot(on volumeURL: URL, label: String = "manual") throws -> IPodBackupSnapshot {
+    static func createSnapshot(on volumeURL: URL, label: String = "manual", now: Date = Date()) throws -> IPodBackupSnapshot {
         let (_, _, itunesDir, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             throw ipodError("No iTunesDB found on iPod to back up.")
@@ -1125,13 +1146,104 @@ enum IPod {
         try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let stamp = formatter.string(from: Date())
+        let stamp = formatter.string(from: now)
         let dest = backupsDir.appendingPathComponent("iTunesDB-\(stamp)-\(label).bak")
         if FileManager.default.fileExists(atPath: dest.path) { try? FileManager.default.removeItem(at: dest) }
         try FileManager.default.copyItem(at: dbURL, to: dest)
         syncFile(at: dest)
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: dest.path)
+        if automaticSnapshotLabels.contains(label.lowercased()) {
+            pruneAutomaticSnapshots(in: backupsDir)
+        }
         let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return IPodBackupSnapshot(name: dest.lastPathComponent, url: dest, date: Date(), sizeBytes: Int64(size))
+        return IPodBackupSnapshot(name: dest.lastPathComponent, url: dest, date: now, sizeBytes: Int64(size))
+    }
+
+    @discardableResult
+    static func createSnapshotIfChanged(on volumeURL: URL, label: String, now: Date = Date()) throws -> IPodBackupSnapshot? {
+        let (_, _, _, _, dbURL) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        guard FileManager.default.fileExists(atPath: dbURL.path) else { return nil }
+        let currentData = try Data(contentsOf: dbURL)
+        guard currentData.count >= 32 else { return nil }
+        if let latest = listSnapshots(on: volumeURL).first,
+           latest.sizeBytes == Int64(currentData.count),
+           (try? Data(contentsOf: latest.url)) == currentData {
+            return nil
+        }
+        return try createSnapshot(on: volumeURL, label: label, now: now)
+    }
+
+    @discardableResult
+    static func ensureDailyAutoSnapshot(on volumeURL: URL, minimumInterval: TimeInterval = dailyAutoSnapshotInterval, now: Date = Date()) -> IPodBackupSnapshot? {
+        if let latest = listSnapshots(on: volumeURL).first {
+            let elapsed = now.timeIntervalSince(latest.date)
+            if elapsed < minimumInterval && elapsed >= -60 {
+                return nil
+            }
+        }
+        return (try? createSnapshotIfChanged(on: volumeURL, label: "auto", now: now)) ?? nil
+    }
+
+    static func backupsDirectoryURL(on volumeURL: URL) -> URL? {
+        guard let control = resolveCaseInsensitiveChild(in: volumeURL, named: "iPod_Control"),
+              let itunes = resolveCaseInsensitiveChild(in: control, named: "iTunes") else {
+            return nil
+        }
+        let backupsDir = resolveCaseInsensitiveChild(in: itunes, named: "Backups") ?? itunes.appendingPathComponent("Backups")
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: backupsDir.path, isDirectory: &isDir), isDir.boolValue {
+            return backupsDir
+        }
+        return itunes
+    }
+
+    static func deleteSnapshot(_ snapshot: IPodBackupSnapshot, on volumeURL: URL) throws {
+        guard !snapshot.isInitialBackup else {
+            throw ipodError("The Initial Automatic Backup is protected and cannot be deleted.")
+        }
+        let (_, _, itunesDir, _, _) = try prepareDirectories(on: volumeURL, initializeIfNeeded: false)
+        let backupsDir = itunesDir.appendingPathComponent("Backups").standardizedFileURL.resolvingSymlinksInPath()
+        let targetURL = snapshot.url.standardizedFileURL.resolvingSymlinksInPath()
+        guard targetURL.deletingLastPathComponent().path == backupsDir.path,
+              targetURL.pathExtension.lowercased() == "bak" else {
+            throw ipodError("Refusing to delete a snapshot outside iPod_Control/iTunes/Backups.")
+        }
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            throw ipodError("Snapshot file no longer exists.")
+        }
+        try FileManager.default.removeItem(at: targetURL)
+    }
+
+    @discardableResult
+    static func pruneAutomaticSnapshots(in backupsDir: URL, keepNewest: Int = maxAutomaticSnapshots) -> Int {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: backupsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        ) else { return 0 }
+
+        let autoFiles: [(url: URL, date: Date)] = files.compactMap { file in
+            let name = file.lastPathComponent
+            guard !name.hasPrefix("."), file.pathExtension.lowercased() == "bak" else { return nil }
+            guard isAutomaticSnapshotFilename(name) else { return nil }
+            let modDate = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+            return (file, modDate)
+        }
+        .sorted {
+            if $0.date != $1.date { return $0.date > $1.date }
+            return $0.url.lastPathComponent > $1.url.lastPathComponent
+        }
+
+        let keepCount = max(0, keepNewest)
+        guard autoFiles.count > keepCount else { return 0 }
+        var deleted = 0
+        for entry in autoFiles[keepCount...] {
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                deleted += 1
+            }
+        }
+        return deleted
     }
 
     static func listSnapshots(on volumeURL: URL) -> [IPodBackupSnapshot] {
@@ -1480,6 +1592,8 @@ enum IPod {
             && !FileManager.default.fileExists(atPath: legacyBackupURL.path) {
             try? originalData.write(to: backupURL, options: .atomic)
         }
+        let volumeURL = itunesDir.deletingLastPathComponent().deletingLastPathComponent()
+        _ = ensureDailyAutoSnapshot(on: volumeURL)
     }
 
     private static func writeDatabaseAtomically(_ data: Data, to dbURL: URL, in itunesDir: URL) throws {

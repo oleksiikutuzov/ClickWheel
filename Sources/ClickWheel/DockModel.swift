@@ -149,6 +149,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     @Published var health: IPodHealthReport?
     @Published var stats: IPodListeningStats = IPod.listeningStats(from: [])
     @Published var snapshots = [IPodBackupSnapshot]()
+    @Published var showAllSnapshots = false
     @Published var notes = [IPodNote]()
     @Published var incompatibleTrackIDs = [UInt32]()
     @Published var auditedCompatibility = false
@@ -501,7 +502,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
     func reloadIPodData(chainConnectSync: Bool = false) {
         guard let vol = ipodVolume else {
             loadingIPod = false
-            deviceInfo = nil; powerStatus = nil; tracks = []; playlists = []; health = nil; snapshots = []; notes = []
+            deviceInfo = nil; powerStatus = nil; tracks = []; playlists = []; health = nil; snapshots = []; showAllSnapshots = false; notes = []
             stats = IPod.listeningStats(from: [])
             selectedTrackIDs.removeAll(); selectedPlaylistID = nil; selectedAlbumKey = nil
             albumArtwork.removeAll(); loadingAlbumKeys.removeAll(); lyricsCache.removeAll()
@@ -538,6 +539,9 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
                     let lastSync = MusicSyncLedger.load().devices[dKey]?.lastSyncedAt
                     let power = MusicAppBridge.readIPodPowerStatus(serialNumber: info.serialNumber)
                     let health = try? IPod.scanHealth(on: vol)
+                    if !isBusy {
+                        _ = IPod.ensureDailyAutoSnapshot(on: vol)
+                    }
                     let snaps = IPod.listSnapshots(on: vol)
                     let notesList = IPod.listNotes(on: vol)
                     return LoadedIPodSnapshot(
@@ -2009,6 +2013,30 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         } catch { message = error.localizedDescription }
     }
 
+    func openSnapshotsFolder() {
+        guard let vol = ipodVolume, let folder = IPod.backupsDirectoryURL(on: vol) else { return }
+        NSWorkspace.shared.open(folder)
+    }
+
+    func deleteSnapshotNow(_ snapshot: IPodBackupSnapshot) {
+        guard !running, let vol = ipodVolume, !snapshot.isInitialBackup else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Delete snapshot '\(snapshot.name)'?"
+        alert.informativeText = "This backup file will be permanently removed from your iPod."
+        let deleteBtn = alert.addButton(withTitle: "Delete")
+        deleteBtn.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try IPod.deleteSnapshot(snapshot, on: vol)
+            reloadIPodData()
+            infoBanner = "Deleted snapshot '\(snapshot.name)'."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     func restoreSnapshotNow(_ snapshot: IPodBackupSnapshot) {
         guard let vol = ipodVolume else { return }
         let alert = NSAlert()
@@ -2018,7 +2046,7 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
-            _ = try? IPod.createSnapshot(on: vol, label: "pre-restore")
+            _ = try? IPod.createSnapshotIfChanged(on: vol, label: "pre-restore")
             try IPod.restoreSnapshot(snapshot, on: vol)
             reloadIPodData()
             infoBanner = "Restored database from '\(snapshot.name)'."

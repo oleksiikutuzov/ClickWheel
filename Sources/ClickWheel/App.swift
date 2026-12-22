@@ -874,47 +874,7 @@ private struct OverviewView: View {
                     }
 
                     // Database Snapshots Surface Card
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 16) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Label("Database Snapshots", systemImage: "clock.arrow.circlepath")
-                                    .font(.headline)
-                                    .symbolRenderingMode(.hierarchical)
-                                Text("Roll back iTunesDB anytime if another tool or unexpected disconnect corrupts the index.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("New Snapshot", systemImage: "plus", action: model.createSnapshotNow)
-                                .glassButton()
-                                .disabled(model.running)
-                        }
-
-                        if model.snapshots.isEmpty {
-                            Text("No snapshots saved yet.").font(.callout).foregroundStyle(.secondary)
-                        } else {
-                            ForEach(model.snapshots.prefix(6)) { snap in
-                                Divider()
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(snap.name).font(.callout.weight(.medium))
-                                        Text("\(snap.date.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(snap.sizeBytes))")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    HStack(spacing: 10) {
-                                        Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([snap.url]) }
-                                            .glassButton()
-                                        Button("Restore") { model.restoreSnapshotNow(snap) }
-                                            .glassButton().disabled(model.running)
-                                    }
-                                }
-                                .padding(.vertical, 4)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(22)
-                    .surfaceCard(cornerRadius: 20)
+                    snapshotsCard
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(28)
@@ -935,6 +895,81 @@ private struct OverviewView: View {
         } else {
             NoIPodView(model: model)
         }
+    }
+
+    @ViewBuilder
+    private var snapshotsCard: some View {
+        let visibleSnapshots = model.showAllSnapshots ? model.snapshots : Array(model.snapshots.prefix(3))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Database Snapshots", systemImage: "clock.arrow.circlepath")
+                        .font(.headline)
+                        .symbolRenderingMode(.hierarchical)
+                    Text("Auto-saved daily on change and before sync, delete, repair, or restore. Keeps the latest 20 automatic backups.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                LiquidGlassBar(spacing: 10) {
+                    Button("Open Folder", systemImage: "folder", action: model.openSnapshotsFolder)
+                        .glassButton()
+                    Button("New Snapshot", systemImage: "plus", action: model.createSnapshotNow)
+                        .glassButton()
+                        .disabled(model.running)
+                }
+            }
+
+            if model.snapshots.isEmpty {
+                Text("No snapshots saved yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(visibleSnapshots) { snap in
+                    Divider()
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(snap.name).font(.callout.weight(.medium))
+                            Text("\(snap.date.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(snap.sizeBytes))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HStack(spacing: 10) {
+                            Button("Restore") { model.restoreSnapshotNow(snap) }
+                                .glassButton()
+                                .disabled(model.running)
+                            if !snap.isInitialBackup {
+                                Button(role: .destructive) {
+                                    model.deleteSnapshotNow(snap)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .glassButton()
+                                .disabled(model.running)
+                                .help("Delete snapshot")
+                                .accessibilityLabel("Delete snapshot \(snap.name)")
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                if model.snapshots.count > 3 {
+                    Divider()
+                    Button {
+                        model.showAllSnapshots.toggle()
+                    } label: {
+                        Label(
+                            model.showAllSnapshots ? "Show Fewer" : "Show All (\(model.snapshots.count))",
+                            systemImage: model.showAllSnapshots ? "chevron.up" : "chevron.down"
+                        )
+                        .font(.callout)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(22)
+        .surfaceCard(cornerRadius: 20)
     }
 }
 

@@ -893,6 +893,11 @@ enum MusicAppBridge {
             ledger.save(to: ledgerURL)
         }
 
+        // Snapshot before applying bulk iPod mutations (deletes or telemetry patches)
+        if !plan.tracksToDeleteFromIPod.isEmpty || !plan.ipodTelemetryPatches.isEmpty {
+            _ = try? IPod.createSnapshotIfChanged(on: volumeURL, label: "pre-sync")
+        }
+
         // 1. Remove offline tracks from iPod that were deleted from Music.app Library
         if !plan.tracksToDeleteFromIPod.isEmpty {
             if isCancelled() { throw CancellationError() }

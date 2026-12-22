@@ -18,7 +18,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         try await tests.testDatabaseEdgeCasesAndUnicode()
         try await tests.testAgentConnectorAndMCP()
         tests.testMusicAppDiffPowerAndIntelligenceParsers()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers")
+        try tests.testSnapshotManagementAndPruning()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers, snapshot management")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -1214,5 +1215,122 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         } catch {
             fatalError("Archive index test failed: \(error)")
         }
+    }
+
+    func testSnapshotManagementAndPruning() throws {
+        let fm = FileManager.default
+        let fakeIPod = fm.temporaryDirectory.appendingPathComponent("cw-snap-\(UUID().uuidString)")
+        let itunesDir = fakeIPod.appendingPathComponent("iPod_Control/iTunes")
+        try fm.createDirectory(at: itunesDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeIPod) }
+
+        var dbData = Data("mhbd".utf8)
+        dbData.append(Data(repeating: 0, count: 64))
+        try dbData.write(to: itunesDir.appendingPathComponent("iTunesDB"))
+        let initialURL = itunesDir.appendingPathComponent("iTunesDB.clickwheel.bak")
+        try dbData.write(to: initialURL)
+
+        // Before Backups/ exists, backupsDirectoryURL points to iTunes/
+        let beforeDir = try XCTUnwrap(IPod.backupsDirectoryURL(on: fakeIPod))
+        XCTAssertEqual(beforeDir.standardizedFileURL.resolvingSymlinksInPath().path, itunesDir.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        let backupsDir = itunesDir.appendingPathComponent("Backups")
+        try fm.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+        let afterDir = try XCTUnwrap(IPod.backupsDirectoryURL(on: fakeIPod))
+        XCTAssertEqual(afterDir.standardizedFileURL.resolvingSymlinksInPath().path, backupsDir.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        func writeBak(_ name: String, offset: TimeInterval) throws -> URL {
+            let url = backupsDir.appendingPathComponent(name)
+            try dbData.write(to: url)
+            try fm.setAttributes([.modificationDate: base.addingTimeInterval(offset)], ofItemAtPath: url.path)
+            return url
+        }
+
+        let auto1 = try writeBak("iTunesDB-2026-01-01-000001-pre-repair.bak", offset: 1)
+        let auto2 = try writeBak("iTunesDB-2026-01-01-000002-pre-restore.bak", offset: 2)
+        let auto3 = try writeBak("iTunesDB-2026-01-01-000003-auto.bak", offset: 3)
+        let auto4 = try writeBak("iTunesDB-2026-01-01-000004-pre-sync.bak", offset: 4)
+        let auto5 = try writeBak("iTunesDB-2026-01-01-000005-pre-delete.bak", offset: 5)
+        let manual1 = try writeBak("iTunesDB-2026-01-01-000000-snapshot.bak", offset: 0)
+        let manual2 = try writeBak("iTunesDB-2026-01-01-000006-snapshot.bak", offset: 6)
+
+        // Prune to keep newest 3 automatic backups (auto, pre-sync, pre-delete, pre-repair, pre-restore)
+        let pruned = IPod.pruneAutomaticSnapshots(in: backupsDir, keepNewest: 3)
+        XCTAssertEqual(pruned, 2)
+        XCTAssertFalse(fm.fileExists(atPath: auto1.path))
+        XCTAssertFalse(fm.fileExists(atPath: auto2.path))
+        XCTAssertTrue(fm.fileExists(atPath: auto3.path))
+        XCTAssertTrue(fm.fileExists(atPath: auto4.path))
+        XCTAssertTrue(fm.fileExists(atPath: auto5.path))
+        XCTAssertTrue(fm.fileExists(atPath: manual1.path))
+        XCTAssertTrue(fm.fileExists(atPath: manual2.path))
+        XCTAssertTrue(fm.fileExists(atPath: initialURL.path))
+
+        // Delete manual snapshot succeeds
+        let manualSnap = IPodBackupSnapshot(name: "manual1", url: manual1, date: base, sizeBytes: Int64(dbData.count))
+        XCTAssertFalse(manualSnap.isInitialBackup)
+        XCTAssertFalse(manualSnap.isAutomaticBackup)
+        try IPod.deleteSnapshot(manualSnap, on: fakeIPod)
+        XCTAssertFalse(fm.fileExists(atPath: manual1.path))
+
+        // Initial Automatic Backup is protected
+        let initialSnap = IPodBackupSnapshot(name: "Initial Automatic Backup", url: initialURL, date: base, sizeBytes: Int64(dbData.count))
+        XCTAssertTrue(initialSnap.isInitialBackup)
+        var threwInitial = false
+        do { try IPod.deleteSnapshot(initialSnap, on: fakeIPod) } catch { threwInitial = true }
+        XCTAssertTrue(threwInitial)
+        XCTAssertTrue(fm.fileExists(atPath: initialURL.path))
+
+        // File outside Backups/ is rejected
+        let rogueURL = itunesDir.appendingPathComponent("rogue.bak")
+        try dbData.write(to: rogueURL)
+        let rogueSnap = IPodBackupSnapshot(name: "rogue", url: rogueURL, date: base, sizeBytes: Int64(dbData.count))
+        var threwOutside = false
+        do { try IPod.deleteSnapshot(rogueSnap, on: fakeIPod) } catch { threwOutside = true }
+        XCTAssertTrue(threwOutside)
+        XCTAssertTrue(fm.fileExists(atPath: rogueURL.path))
+
+        // Daily-on-change & deduplicated snapshot tests in a clean mock volume
+        let autoIPod = fm.temporaryDirectory.appendingPathComponent("cw-auto-\(UUID().uuidString)")
+        let autoITunes = autoIPod.appendingPathComponent("iPod_Control/iTunes")
+        try fm.createDirectory(at: autoITunes, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: autoIPod) }
+
+        let autoDBURL = autoITunes.appendingPathComponent("iTunesDB")
+        let autoInitialURL = autoITunes.appendingPathComponent("iTunesDB.clickwheel.bak")
+        try dbData.write(to: autoDBURL)
+        try dbData.write(to: autoInitialURL)
+        try fm.setAttributes([.modificationDate: base], ofItemAtPath: autoInitialURL.path)
+
+        // Byte-identical DB skips createSnapshotIfChanged
+        let skippedSame = try IPod.createSnapshotIfChanged(on: autoIPod, label: "pre-sync", now: base.addingTimeInterval(3600))
+        XCTAssertTrue(skippedSame == nil)
+
+        // Modify DB bytes
+        var changedDB = dbData
+        changedDB[20] = 42
+        try changedDB.write(to: autoDBURL)
+
+        // Too soon (<24h): ensureDailyAutoSnapshot skips even when DB changed
+        let skippedSoon = IPod.ensureDailyAutoSnapshot(on: autoIPod, now: base.addingTimeInterval(3600))
+        XCTAssertTrue(skippedSoon == nil)
+
+        // After 25h with changed DB: creates *-auto.bak
+        let dailySnap = try XCTUnwrap(IPod.ensureDailyAutoSnapshot(on: autoIPod, now: base.addingTimeInterval(25 * 3600)))
+        XCTAssertTrue(dailySnap.isAutomaticBackup)
+        XCTAssertTrue(dailySnap.name.hasSuffix("-auto.bak"))
+
+        // After another 25h with UNCHANGED DB: skips
+        let skippedUnchanged = IPod.ensureDailyAutoSnapshot(on: autoIPod, now: base.addingTimeInterval(50 * 3600))
+        XCTAssertTrue(skippedUnchanged == nil)
+
+        // Explicit createSnapshotIfChanged after change creates pre-sync snapshot
+        var changedDB2 = changedDB
+        changedDB2[21] = 99
+        try changedDB2.write(to: autoDBURL)
+        let preSyncSnap = try XCTUnwrap(IPod.createSnapshotIfChanged(on: autoIPod, label: "pre-sync", now: base.addingTimeInterval(51 * 3600)))
+        XCTAssertTrue(preSyncSnap.isAutomaticBackup)
+        XCTAssertTrue(preSyncSnap.name.hasSuffix("-pre-sync.bak"))
     }
 }
