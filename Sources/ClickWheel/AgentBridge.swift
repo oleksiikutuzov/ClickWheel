@@ -727,6 +727,9 @@ enum AgentBridge {
             "musicRatingsUpdated": report.musicRatingsUpdated,
             "ipodTracksUpdated": report.ipodTracksUpdated,
             "playlistsMirrored": report.playlistsMirrored,
+            "playlistTracksAdded": report.playlistTracksAdded,
+            "playlistTracksFailed": report.playlistTracksFailed,
+            "playlistErrors": report.playlistErrors,
             "summary": report.summaryBanner
         ]
     }

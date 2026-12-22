@@ -20,7 +20,8 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         tests.testMusicAppDiffPowerAndIntelligenceParsers()
         try tests.testSnapshotManagementAndPruning()
         try tests.testTelemetryPayloadAndPrivacy()
-        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers, snapshot management, telemetry")
+        tests.testPlaylistMirrorAppleScriptAndReporting()
+        print("PASS: conversion, iPod parameters, metadata, overwrite protection, cancellation, separate streams, safe paths, gamdl wrapper, catalog search, M3U playlists, Sound Check, tag editor, Pocket Lyrics, mhla/Unicode edge cases, Agent CLI & MCP, Music.app sync diff, IOKit power, on-device AI parsers, snapshot management, telemetry, playlist mirroring")
     }
     func testRealIPodConversionAndNoOverwrite() async throws {
         let ffmpeg = try XCTUnwrap(Conversion.discover("ffmpeg"))
@@ -1397,5 +1398,129 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         XCTAssertEqual(item["model"], "M9282")
         XCTAssertEqual(item["custom_key"], "ok")
         XCTAssertTrue(item["receivedAt"] != nil)
+    }
+
+    func testPlaylistMirrorAppleScriptAndReporting() {
+        let specs = [
+            MirrorTrackSpec(ipodTrackID: 1, persistentIDHex: "AAAA111122223333", title: "Local Song", artist: "Artist A"),
+            MirrorTrackSpec(ipodTrackID: 2, persistentIDHex: "BBBB444455556666", title: "Cloud Song", artist: "Artist B", sourcePlaylistName: "Hitster"),
+            MirrorTrackSpec(ipodTrackID: 3, persistentIDHex: nil, title: "Fallback Song", artist: "Artist C")
+        ]
+        let script = MusicAppBridge.buildMirrorPlaylistAppleScript(name: "Vacation Mix", tracks: specs)
+
+        // Guards empty and 1-track playlists before reading persistent IDs
+        XCTAssertTrue(script.contains("if (count of tracks of targetPL) > 0 then"))
+        XCTAssertTrue(script.contains("if class of rawIDs is list then"))
+        // Avoids targeting smart playlists
+        XCTAssertTrue(script.contains("if (smart of candidatePL) is false then"))
+        // Includes source playlist hint and subscription playlists fallback
+        XCTAssertTrue(script.contains("playlist \"Hitster\""))
+        XCTAssertTrue(script.contains("repeat with sp in (subscription playlists)"))
+        // Two-phase order-preserving repair while protecting user-added extra tracks
+        XCTAssertTrue(script.contains("set resolvedTracks to {}"))
+        XCTAssertTrue(script.contains("set hasExtraTracks to false"))
+        XCTAssertTrue(script.contains("delete every track of targetPL"))
+        // Preserves exact track order and includes fallback lookup + error reporting
+        let idx1 = script.range(of: "AAAA111122223333")?.lowerBound
+        let idx2 = script.range(of: "BBBB444455556666")?.lowerBound
+        let idx3 = script.range(of: "Fallback Song")?.lowerBound
+        XCTAssertTrue(idx1 != nil && idx2 != nil && idx3 != nil)
+        XCTAssertTrue(idx1! < idx2! && idx2! < idx3!)
+        XCTAssertTrue(script.contains("whose name is \"Fallback Song\" and artist is \"Artist C\""))
+        XCTAssertTrue(script.contains("if resolvedPIDs does not contain actualPID then"))
+        XCTAssertTrue(script.contains("on error errMsg number errNum"))
+        XCTAssertTrue(script.contains("return \"OK\" & tab & addedCount & tab & existingCount & tab & failedCount & tab & firstErr"))
+
+        // Parser accurately reports added/existing/failed + errors
+        let okSummary = MusicAppBridge.parseMirrorPlaylistAppleScriptOutput(
+            "OK\t30\t4\t0\t\n",
+            name: "Vacation Mix",
+            requestedTracks: 34
+        )
+        XCTAssertEqual(okSummary.addedTracks, 30)
+        XCTAssertEqual(okSummary.alreadyPresentTracks, 4)
+        XCTAssertEqual(okSummary.failedTracks, 0)
+        XCTAssertTrue(okSummary.errors.isEmpty)
+
+        let partialSummary = MusicAppBridge.parseMirrorPlaylistAppleScriptOutput(
+            "OK\t28\t2\t2\tTrack not found in Music.app: Missing",
+            name: "After Dark",
+            requestedTracks: 34,
+            preSkippedExisting: 1,
+            unresolvedCount: 1
+        )
+        XCTAssertEqual(partialSummary.addedTracks, 28)
+        XCTAssertEqual(partialSummary.alreadyPresentTracks, 3)
+        XCTAssertEqual(partialSummary.failedTracks, 3)
+        XCTAssertEqual(partialSummary.errors.count, 1)
+        XCTAssertTrue(partialSummary.errors[0].contains("Missing"))
+
+        // Malformed or empty response must never report silent success
+        let badSummary = MusicAppBridge.parseMirrorPlaylistAppleScriptOutput(
+            "",
+            name: "Vacation Mix",
+            requestedTracks: 34
+        )
+        XCTAssertEqual(badSummary.addedTracks, 0)
+        XCTAssertEqual(badSummary.failedTracks, 34)
+        XCTAssertEqual(badSummary.errors.count, 1)
+
+        // Summary banner reports actual added tracks and failures honestly
+        var report = MusicBridgeSyncReport()
+        report.playlistsMirrored = 2
+        report.playlistTracksAdded = 64
+        XCTAssertTrue(report.summaryBanner.contains("2 playlists mirrored (+64 tracks)"))
+        report.playlistTracksFailed = 3
+        XCTAssertTrue(report.summaryBanner.contains("3 playlist tracks failed"))
+
+        // Empty existing mirrored playlist is repaired on next sync, while populated playlist is skipped
+        let track1 = IPodTrack(
+            id: 1, title: "Song One", artist: "Artist A", album: "Alb", albumArtist: "Artist A",
+            genre: "Pop", composer: "", filetypeDesc: "", ipodPath: ":iPod_Control:Music:F00:A.m4a",
+            fileURL: nil, fileExists: true, fileSize: 1000, durationMs: 180000, trackNumber: 1,
+            totalTracks: 1, discNumber: 1, totalDiscs: 1, year: 2025, bitrateKbps: 1000,
+            sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+        )
+        let m1 = MusicAppTrack(
+            id: "1111222233334444", title: "Song One", artist: "Artist A", album: "Alb",
+            albumArtist: "Artist A", genre: "Pop", year: 2025, trackNumber: 1, rating: 0, playCount: 0, localFileURL: nil
+        )
+        let ipodPL = IPodPlaylist(id: 99, name: "Vacation Mix", isMaster: false, isSmart: false, trackIDs: [1])
+        let emptyPL = MusicAppPlaylist(id: "PL1", name: "Vacation Mix", tracks: [])
+        let repairPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [track1], ipodPlaylists: [ipodPL], musicTracks: [m1], musicPlaylists: [emptyPL], deviceLedger: MusicDeviceLedger()
+        )
+        XCTAssertEqual(repairPlan.playlistsToMirrorToMusicApp.count, 1)
+
+        let fullPL = MusicAppPlaylist(id: "PL1", name: "Vacation Mix", tracks: [m1])
+        let syncedPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [track1], ipodPlaylists: [ipodPL], musicTracks: [m1], musicPlaylists: [fullPL], deviceLedger: MusicDeviceLedger()
+        )
+        XCTAssertEqual(syncedPlan.playlistsToMirrorToMusicApp.count, 0)
+
+        // Out-of-order mirrored playlist is queued for order repair
+        let track2 = IPodTrack(
+            id: 2, title: "Song Two", artist: "Artist B", album: "Alb", albumArtist: "Artist B",
+            genre: "Pop", composer: "", filetypeDesc: "", ipodPath: ":iPod_Control:Music:F00:B.m4a",
+            fileURL: nil, fileExists: true, fileSize: 1000, durationMs: 180000, trackNumber: 2,
+            totalTracks: 2, discNumber: 1, totalDiscs: 1, year: 2025, bitrateKbps: 1000,
+            sampleRate: 44100, playCount: 0, rating: 0, lastPlayedMac: 0, dateAddedMac: 0
+        )
+        let m2 = MusicAppTrack(
+            id: "5555666677778888", title: "Song Two", artist: "Artist B", album: "Alb",
+            albumArtist: "Artist B", genre: "Pop", year: 2025, trackNumber: 2, rating: 0, playCount: 0, localFileURL: nil
+        )
+        let twoTrackPL = IPodPlaylist(id: 99, name: "Vacation Mix", isMaster: false, isSmart: false, trackIDs: [1, 2])
+        let wrongOrderPL = MusicAppPlaylist(id: "PL1", name: "Vacation Mix", tracks: [m2, m1])
+        let reorderPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [track1, track2], ipodPlaylists: [twoTrackPL], musicTracks: [m1, m2], musicPlaylists: [wrongOrderPL], deviceLedger: MusicDeviceLedger()
+        )
+        XCTAssertEqual(reorderPlan.playlistsToMirrorToMusicApp.count, 1)
+
+        let rightOrderPL = MusicAppPlaylist(id: "PL1", name: "Vacation Mix", tracks: [m1, m2])
+        let exactOrderPlan = MusicAppBridge.planFullLibrarySync(
+            ipodTracks: [track1, track2], ipodPlaylists: [twoTrackPL], musicTracks: [m1, m2], musicPlaylists: [rightOrderPL], deviceLedger: MusicDeviceLedger()
+        )
+        XCTAssertEqual(exactOrderPlan.playlistsToMirrorToMusicApp.count, 0)
     }
 }

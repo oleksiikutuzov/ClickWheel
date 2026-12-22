@@ -230,6 +230,43 @@ struct IPodPlaylistMirrorItem: Equatable, Sendable {
     var orderedIPodTrackIDs: [UInt32]
 }
 
+struct MirrorTrackSpec: Equatable, Sendable {
+    var ipodTrackID: UInt32
+    var persistentIDHex: String?
+    var title: String
+    var artist: String
+    var sourcePlaylistName: String? = nil
+}
+
+struct PlaylistMirrorSummary: Equatable, Sendable {
+    var name: String
+    var requestedTracks: Int
+    var addedTracks: Int
+    var alreadyPresentTracks: Int
+    var failedTracks: Int
+    var errors: [String]
+}
+
+struct PlaylistMirrorExecutionResult: Equatable, Sendable {
+    var playlists: [PlaylistMirrorSummary]
+
+    var playlistsMirrored: Int {
+        playlists.filter { $0.addedTracks > 0 }.count
+    }
+
+    var tracksAdded: Int {
+        playlists.reduce(0) { $0 + $1.addedTracks }
+    }
+
+    var tracksFailed: Int {
+        playlists.reduce(0) { $0 + $1.failedTracks }
+    }
+
+    var errors: [String] {
+        playlists.flatMap(\.errors)
+    }
+}
+
 struct MusicLibraryDiffPlan: Equatable, Sendable {
     var tracksToDeleteFromIPod: [IPodTrack]
     var tracksToImportIntoMusicApp: [IPodTrackToImport]
@@ -256,6 +293,9 @@ struct MusicBridgeSyncReport: Equatable, Sendable {
     var musicRatingsUpdated: Int = 0
     var ipodTracksUpdated: Int = 0
     var playlistsMirrored: Int = 0
+    var playlistTracksAdded: Int = 0
+    var playlistTracksFailed: Int = 0
+    var playlistErrors: [String] = []
 
     var hasChanges: Bool {
         importedToMusicApp > 0
@@ -264,6 +304,8 @@ struct MusicBridgeSyncReport: Equatable, Sendable {
             || musicRatingsUpdated > 0
             || ipodTracksUpdated > 0
             || playlistsMirrored > 0
+            || playlistTracksAdded > 0
+            || playlistTracksFailed > 0
     }
 
     var summaryBanner: String {
@@ -272,7 +314,12 @@ struct MusicBridgeSyncReport: Equatable, Sendable {
         if removedFromIPod > 0 { parts.append("\(removedFromIPod) removed from iPod") }
         if musicPlaysAdded > 0 { parts.append("+\(musicPlaysAdded) Click Wheel play\(musicPlaysAdded == 1 ? "" : "s") synced") }
         if musicRatingsUpdated > 0 { parts.append("\(musicRatingsUpdated) rating\(musicRatingsUpdated == 1 ? "" : "s") updated") }
-        if playlistsMirrored > 0 { parts.append("\(playlistsMirrored) playlist\(playlistsMirrored == 1 ? "" : "s") mirrored") }
+        if playlistsMirrored > 0 {
+            parts.append("\(playlistsMirrored) playlist\(playlistsMirrored == 1 ? "" : "s") mirrored (+\(playlistTracksAdded) track\(playlistTracksAdded == 1 ? "" : "s"))")
+        }
+        if playlistTracksFailed > 0 {
+            parts.append("\(playlistTracksFailed) playlist track\(playlistTracksFailed == 1 ? "" : "s") failed")
+        }
         if ipodTracksUpdated > 0 && parts.isEmpty { parts.append("\(ipodTracksUpdated) iPod track\(ipodTracksUpdated == 1 ? "" : "s") updated from Music.app") }
         return parts.isEmpty ? "iPod and Music.app are completely in sync." : "Apple Music Bridge: " + parts.joined(separator: " · ") + "."
     }
@@ -806,12 +853,17 @@ enum MusicAppBridge {
 
             let matchingMusicPL = musicPlaylists.first { $0.name.caseInsensitiveCompare(pl.name) == .orderedSame }
             if let existingMPL = matchingMusicPL {
-                let existingKeys = Set(existingMPL.tracks.map(\.looseKey))
-                let hasMissing = validTrackIDs.contains { tid in
-                    guard let t = ipodTrackMap[tid] else { return false }
-                    return !existingKeys.contains(MusicAppTrack.makeLooseKey(artist: t.artist, title: t.title))
+                let desiredKeys = validTrackIDs.compactMap { tid -> String? in
+                    guard let t = ipodTrackMap[tid] else { return nil }
+                    return MusicAppTrack.makeLooseKey(artist: t.artist, title: t.title)
                 }
-                if hasMissing {
+                let existingKeys = existingMPL.tracks.map(\.looseKey)
+                let existingKeySet = Set(existingKeys)
+                let hasMissing = desiredKeys.contains { !existingKeySet.contains($0) }
+                let orderMismatch = !hasMissing
+                    && existingKeys.count == desiredKeys.count
+                    && existingKeys != desiredKeys
+                if hasMissing || orderMismatch {
                     playlistsToMirror.append(IPodPlaylistMirrorItem(name: pl.name, orderedIPodTrackIDs: validTrackIDs))
                 }
             } else {
@@ -1015,15 +1067,24 @@ enum MusicAppBridge {
                 persistLedger(partial: true)
                 throw CancellationError()
             }
-            onProgress(MusicBridgeProgress(
-                message: "Mirroring iPod playlists to Music.app…",
-                fraction: MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
-            ))
-            let mirrored = try executeMirrorPlaylistsAppleScript(
+            let ipodTracksByID = Dictionary(uniqueKeysWithValues: ipodLib.tracks.map { ($0.id, $0) })
+            let mirrorBaseFraction = MusicBridgeProgress.clampedFraction(completed: completedUnits, total: totalUnits)
+            let mirrorResult = try executeMirrorPlaylistsAppleScript(
                 plan.playlistsToMirrorToMusicApp,
-                persistentIDByIPodTrackID: persistentIDByIPodTrackID
-            )
-            report.playlistsMirrored = mirrored
+                persistentIDByIPodTrackID: persistentIDByIPodTrackID,
+                ipodTracksByID: ipodTracksByID,
+                existingMusicPlaylists: musicPlaylists,
+                isCancelled: isCancelled
+            ) { idx, total, name in
+                onProgress(MusicBridgeProgress(
+                    message: "Mirroring playlist \(idx)/\(total) · \(name)…",
+                    fraction: mirrorBaseFraction
+                ))
+            }
+            report.playlistsMirrored = mirrorResult.playlistsMirrored
+            report.playlistTracksAdded = mirrorResult.tracksAdded
+            report.playlistTracksFailed = mirrorResult.tracksFailed
+            report.playlistErrors = mirrorResult.errors
             completedUnits += playlistUnits
         }
 
@@ -1263,47 +1324,333 @@ enum MusicAppBridge {
         _ = try runAppleScript(lines.joined(separator: "\n"))
     }
 
-    private static func executeMirrorPlaylistsAppleScript(
-        _ items: [IPodPlaylistMirrorItem],
-        persistentIDByIPodTrackID: [UInt32: String]
-    ) throws -> Int {
-        var mirroredCount = 0
+    static func buildMirrorPlaylistAppleScript(name: String, tracks: [MirrorTrackSpec]) -> String {
+        let safeName = escapeAppleScript(name)
         var lines = [
+            "on cleanText(t)",
+            "  set s to (t as text)",
+            "  set oldTID to AppleScript's text item delimiters",
+            "  set AppleScript's text item delimiters to {tab, return, linefeed}",
+            "  set parts to text items of s",
+            "  set AppleScript's text item delimiters to \" \"",
+            "  set cleaned to parts as text",
+            "  set AppleScript's text item delimiters to oldTID",
+            "  return cleaned",
+            "end cleanText",
+            "",
             "tell application \"Music\"",
-            "  with timeout of 600 seconds"
+            "  with timeout of 600 seconds",
+            "    set addedCount to 0",
+            "    set existingCount to 0",
+            "    set failedCount to 0",
+            "    set firstErr to \"\"",
+            "    try",
+            "      -- Phase 1: Resolve all source tracks in exact order (library, hinted playlist, subscription playlists)",
+            "      set resolvedTracks to {}",
+            "      set resolvedPIDs to {}"
         ]
-        var hasWork = false
 
-        for pl in items {
-            let pids = pl.orderedIPodTrackIDs.compactMap { persistentIDByIPodTrackID[$0] }
-            guard !pids.isEmpty else { continue }
-            hasWork = true
-            mirroredCount += 1
-            let safeName = escapeAppleScript(pl.name)
-            lines.append("    try")
-            lines.append("      if (exists user playlist \"\(safeName)\") then")
-            lines.append("        set targetPL to user playlist \"\(safeName)\"")
-            lines.append("      else")
-            lines.append("        set targetPL to (make new user playlist with properties {name:\"\(safeName)\"})")
-            lines.append("      end if")
-            lines.append("      set existingIDs to (persistent ID of every track of targetPL)")
-            for pid in pids {
-                let safePID = escapeAppleScript(pid)
-                lines.append("      if existingIDs does not contain \"\(safePID)\" then")
+        for spec in tracks {
+            let safePID = spec.persistentIDHex.map { escapeAppleScript($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? ""
+            let safeTitle = escapeAppleScript(spec.title.trimmingCharacters(in: .whitespacesAndNewlines))
+            let safeArtist = escapeAppleScript(spec.artist.trimmingCharacters(in: .whitespacesAndNewlines))
+            let safeSourcePL = spec.sourcePlaylistName.map { escapeAppleScript($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? ""
+            let hasUsefulArtist = !safeArtist.isEmpty && spec.artist.caseInsensitiveCompare("Unknown Artist") != .orderedSame
+
+            lines.append("      try")
+            lines.append("        set srcTrack to missing value")
+            if !safePID.isEmpty {
                 lines.append("        try")
                 lines.append("          set srcTrack to (first track of library playlist 1 whose persistent ID is \"\(safePID)\")")
-                lines.append("          duplicate srcTrack to targetPL")
                 lines.append("        end try")
-                lines.append("      end if")
+                if !safeSourcePL.isEmpty {
+                    lines.append("        if srcTrack is missing value then")
+                    lines.append("          try")
+                    lines.append("            set srcTrack to (first track of playlist \"\(safeSourcePL)\" whose persistent ID is \"\(safePID)\")")
+                    lines.append("          end try")
+                    lines.append("        end if")
+                }
+                lines.append("        if srcTrack is missing value then")
+                lines.append("          try")
+                lines.append("            repeat with sp in (subscription playlists)")
+                lines.append("              try")
+                lines.append("                set srcTrack to (first track of sp whose persistent ID is \"\(safePID)\")")
+                lines.append("                exit repeat")
+                lines.append("              end try")
+                lines.append("            end repeat")
+                lines.append("          end try")
+                lines.append("        end if")
+                lines.append("        if srcTrack is missing value then")
+                lines.append("          try")
+                lines.append("            set srcTrack to (first track whose persistent ID is \"\(safePID)\")")
+                lines.append("          end try")
+                lines.append("        end if")
             }
-            lines.append("    end try")
+            if !safeTitle.isEmpty {
+                lines.append("        if srcTrack is missing value then")
+                if hasUsefulArtist {
+                    lines.append("          try")
+                    lines.append("            set srcTrack to (first track of library playlist 1 whose name is \"\(safeTitle)\" and artist is \"\(safeArtist)\")")
+                    lines.append("          end try")
+                    if !safeSourcePL.isEmpty {
+                        lines.append("          if srcTrack is missing value then")
+                        lines.append("            try")
+                        lines.append("              set srcTrack to (first track of playlist \"\(safeSourcePL)\" whose name is \"\(safeTitle)\" and artist is \"\(safeArtist)\")")
+                        lines.append("            end try")
+                        lines.append("          end if")
+                    }
+                }
+                lines.append("          if srcTrack is missing value then")
+                lines.append("            try")
+                lines.append("              set srcTrack to (first track of library playlist 1 whose name is \"\(safeTitle)\")")
+                lines.append("            end try")
+                lines.append("          end if")
+                lines.append("        end if")
+            }
+            lines.append("        if srcTrack is missing value then")
+            lines.append("          set failedCount to failedCount + 1")
+            lines.append("          if firstErr is \"\" then set firstErr to my cleanText(\"Track not found in Music.app: \(safeTitle.isEmpty ? safePID : safeTitle)\")")
+            lines.append("        else")
+            lines.append("          set actualPID to (persistent ID of srcTrack)")
+            lines.append("          if resolvedPIDs does not contain actualPID then")
+            lines.append("            set end of resolvedTracks to srcTrack")
+            lines.append("            set end of resolvedPIDs to actualPID")
+            lines.append("          end if")
+            lines.append("        end if")
+            lines.append("      on error errMsg number errNum")
+            lines.append("        set failedCount to failedCount + 1")
+            lines.append("        if firstErr is \"\" then set firstErr to my cleanText(\"Track \" & \"\(safeTitle.isEmpty ? safePID : safeTitle)\" & \" (\" & errNum & \"): \" & errMsg)")
+            lines.append("      end try")
         }
+
+        lines.append("      -- Phase 2: Find or create non-smart user playlist and apply in exact order")
+        lines.append("      set targetPL to missing value")
+        lines.append("      set matchingPLs to (user playlists whose name is \"\(safeName)\")")
+        lines.append("      repeat with candidatePL in matchingPLs")
+        lines.append("        if (smart of candidatePL) is false then")
+        lines.append("          set targetPL to candidatePL")
+        lines.append("          exit repeat")
+        lines.append("        end if")
+        lines.append("      end repeat")
+        lines.append("      if targetPL is missing value then")
+        lines.append("        set targetPL to (make new user playlist with properties {name:\"\(safeName)\"})")
+        lines.append("      end if")
+        lines.append("      set existingIDs to {}")
+        lines.append("      if (count of tracks of targetPL) > 0 then")
+        lines.append("        set rawIDs to (persistent ID of every track of targetPL)")
+        lines.append("        if class of rawIDs is list then")
+        lines.append("          set existingIDs to rawIDs")
+        lines.append("        else")
+        lines.append("          set existingIDs to {rawIDs}")
+        lines.append("        end if")
+        lines.append("      end if")
+        lines.append("      set hasExtraTracks to false")
+        lines.append("      repeat with eid in existingIDs")
+        lines.append("        if resolvedPIDs does not contain (eid as text) then")
+        lines.append("          set hasExtraTracks to true")
+        lines.append("          exit repeat")
+        lines.append("        end if")
+        lines.append("      end repeat")
+        lines.append("      if (count of resolvedTracks) is 0 then")
+        lines.append("        set existingCount to 0")
+        lines.append("      else if (existingIDs is equal to resolvedPIDs) then")
+        lines.append("        set existingCount to (count of resolvedPIDs)")
+        lines.append("      else if (count of existingIDs) is 0 then")
+        lines.append("        repeat with i from 1 to (count of resolvedTracks)")
+        lines.append("          try")
+        lines.append("            duplicate (item i of resolvedTracks) to targetPL")
+        lines.append("            set addedCount to addedCount + 1")
+        lines.append("          on error errMsg number errNum")
+        lines.append("            set failedCount to failedCount + 1")
+        lines.append("            if firstErr is \"\" then set firstErr to my cleanText(\"Duplicate error (\" & errNum & \"): \" & errMsg)")
+        lines.append("          end try")
+        lines.append("        end repeat")
+        lines.append("      else if (not hasExtraTracks) then")
+        lines.append("        set wasPresentCount to 0")
+        lines.append("        repeat with rpid in resolvedPIDs")
+        lines.append("          if existingIDs contains (rpid as text) then set wasPresentCount to wasPresentCount + 1")
+        lines.append("        end repeat")
+        lines.append("        delete every track of targetPL")
+        lines.append("        set duplicatedCount to 0")
+        lines.append("        repeat with i from 1 to (count of resolvedTracks)")
+        lines.append("          try")
+        lines.append("            duplicate (item i of resolvedTracks) to targetPL")
+        lines.append("            set duplicatedCount to duplicatedCount + 1")
+        lines.append("          on error errMsg number errNum")
+        lines.append("            set failedCount to failedCount + 1")
+        lines.append("            if firstErr is \"\" then set firstErr to my cleanText(\"Duplicate error (\" & errNum & \"): \" & errMsg)")
+        lines.append("          end try")
+        lines.append("        end repeat")
+        lines.append("        if duplicatedCount > wasPresentCount then")
+        lines.append("          set addedCount to (duplicatedCount - wasPresentCount)")
+        lines.append("          set existingCount to wasPresentCount")
+        lines.append("        else")
+        lines.append("          set addedCount to 0")
+        lines.append("          set existingCount to duplicatedCount")
+        lines.append("        end if")
+        lines.append("      else")
+        lines.append("        repeat with i from 1 to (count of resolvedTracks)")
+        lines.append("          set rpid to (item i of resolvedPIDs)")
+        lines.append("          if existingIDs contains rpid then")
+        lines.append("            set existingCount to existingCount + 1")
+        lines.append("          else")
+        lines.append("            try")
+        lines.append("              duplicate (item i of resolvedTracks) to targetPL")
+        lines.append("              set end of existingIDs to rpid")
+        lines.append("              set addedCount to addedCount + 1")
+        lines.append("            on error errMsg number errNum")
+        lines.append("              set failedCount to failedCount + 1")
+        lines.append("              if firstErr is \"\" then set firstErr to my cleanText(\"Duplicate error (\" & errNum & \"): \" & errMsg)")
+        lines.append("            end try")
+        lines.append("          end if")
+        lines.append("        end repeat")
+        lines.append("      end if")
+        lines.append("    on error errMsg number errNum")
+        lines.append("      set remaining to \(tracks.count) - addedCount - existingCount - failedCount")
+        lines.append("      if remaining < 1 then set remaining to 1")
+        lines.append("      set failedCount to failedCount + remaining")
+        lines.append("      if firstErr is \"\" then set firstErr to my cleanText(\"Playlist error (\" & errNum & \"): \" & errMsg)")
+        lines.append("    end try")
+        lines.append("    return \"OK\" & tab & addedCount & tab & existingCount & tab & failedCount & tab & firstErr")
         lines.append("  end timeout")
         lines.append("end tell")
+        return lines.joined(separator: "\n")
+    }
 
-        guard hasWork else { return 0 }
-        _ = try runAppleScript(lines.joined(separator: "\n"))
-        return mirroredCount
+    static func parseMirrorPlaylistAppleScriptOutput(
+        _ raw: String,
+        name: String,
+        requestedTracks: Int,
+        preSkippedExisting: Int = 0,
+        unresolvedCount: Int = 0
+    ) -> PlaylistMirrorSummary {
+        let trimmed = raw.trimmingCharacters(in: .newlines)
+        let parts = trimmed.components(separatedBy: "\t")
+        guard parts.count >= 4,
+              parts[0] == "OK",
+              let added = Int(parts[1]),
+              let existing = Int(parts[2]),
+              let failed = Int(parts[3]) else {
+            let fallbackErr = trimmed.isEmpty
+                ? "Music.app returned an empty response while mirroring '\(name)'."
+                : "Unexpected Music.app response while mirroring '\(name)': \(trimmed)"
+            let remaining = max(1, requestedTracks - preSkippedExisting)
+            return PlaylistMirrorSummary(
+                name: name,
+                requestedTracks: requestedTracks,
+                addedTracks: 0,
+                alreadyPresentTracks: preSkippedExisting,
+                failedTracks: remaining,
+                errors: ["\(name): \(fallbackErr)"]
+            )
+        }
+        var errors = [String]()
+        if parts.count >= 5 {
+            let errText = parts[4...].joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !errText.isEmpty {
+                errors.append("\(name): \(errText)")
+            }
+        }
+        let totalFailed = failed + unresolvedCount
+        if unresolvedCount > 0 && errors.isEmpty {
+            errors.append("\(name): \(unresolvedCount) track(s) could not be resolved to a Music.app item.")
+        }
+        return PlaylistMirrorSummary(
+            name: name,
+            requestedTracks: requestedTracks,
+            addedTracks: added,
+            alreadyPresentTracks: preSkippedExisting + existing,
+            failedTracks: totalFailed,
+            errors: errors
+        )
+    }
+
+    private static func executeMirrorPlaylistsAppleScript(
+        _ items: [IPodPlaylistMirrorItem],
+        persistentIDByIPodTrackID: [UInt32: String],
+        ipodTracksByID: [UInt32: IPodTrack],
+        existingMusicPlaylists: [MusicAppPlaylist],
+        isCancelled: @Sendable () -> Bool = { false },
+        onPlaylistProgress: @Sendable (Int, Int, String) -> Void = { _, _, _ in }
+    ) throws -> PlaylistMirrorExecutionResult {
+        var summaries = [PlaylistMirrorSummary]()
+        let total = items.count
+
+        var sourcePlaylistNameByTrackPID = [String: String]()
+        for mpl in existingMusicPlaylists {
+            for t in mpl.tracks where sourcePlaylistNameByTrackPID[t.id] == nil {
+                sourcePlaylistNameByTrackPID[t.id] = mpl.name
+            }
+        }
+
+        for (index, pl) in items.enumerated() {
+            if isCancelled() { throw CancellationError() }
+            onPlaylistProgress(index + 1, total, pl.name)
+
+            // Deduplicate track IDs while keeping exact first-seen order
+            var seenIDs = Set<UInt32>()
+            let orderedUniqueIDs = pl.orderedIPodTrackIDs.filter { seenIDs.insert($0).inserted }
+
+            var specs = [MirrorTrackSpec]()
+            var unresolvedCount = 0
+
+            for tid in orderedUniqueIDs {
+                let track = ipodTracksByID[tid]
+                let pid = persistentIDByIPodTrackID[tid]
+                let title = track?.title ?? ""
+                let artist = track?.artist ?? ""
+
+                if pid == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    unresolvedCount += 1
+                    continue
+                }
+
+                specs.append(MirrorTrackSpec(
+                    ipodTrackID: tid,
+                    persistentIDHex: pid,
+                    title: title,
+                    artist: artist,
+                    sourcePlaylistName: pid.flatMap { sourcePlaylistNameByTrackPID[$0] }
+                ))
+            }
+
+            if specs.isEmpty {
+                let errs = unresolvedCount > 0 ? ["\(pl.name): \(unresolvedCount) track(s) could not be resolved to a Music.app item."] : []
+                summaries.append(PlaylistMirrorSummary(
+                    name: pl.name,
+                    requestedTracks: orderedUniqueIDs.count,
+                    addedTracks: 0,
+                    alreadyPresentTracks: 0,
+                    failedTracks: unresolvedCount,
+                    errors: errs
+                ))
+                continue
+            }
+
+            let source = buildMirrorPlaylistAppleScript(name: pl.name, tracks: specs)
+            do {
+                let raw = try runAppleScript(source)
+                let summary = parseMirrorPlaylistAppleScriptOutput(
+                    raw,
+                    name: pl.name,
+                    requestedTracks: orderedUniqueIDs.count,
+                    preSkippedExisting: 0,
+                    unresolvedCount: unresolvedCount
+                )
+                summaries.append(summary)
+            } catch {
+                summaries.append(PlaylistMirrorSummary(
+                    name: pl.name,
+                    requestedTracks: orderedUniqueIDs.count,
+                    addedTracks: 0,
+                    alreadyPresentTracks: 0,
+                    failedTracks: specs.count + unresolvedCount,
+                    errors: ["\(pl.name): \(error.localizedDescription)"]
+                ))
+            }
+        }
+
+        return PlaylistMirrorExecutionResult(playlists: summaries)
     }
 
     @discardableResult
