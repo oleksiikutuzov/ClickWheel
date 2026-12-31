@@ -3,11 +3,13 @@ set -eu
 cd "${0:A:h:h}"
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-swift build --build-system native --disable-sandbox -c release --arch arm64
+for architecture in arm64 x86_64; do
+    swift build --build-system native --disable-sandbox -c release --arch "$architecture"
+done
 APP="$PWD/dist/ClickWheel.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swift -module-cache-path "$PWD/.build/module-cache" scripts/icon.swift "$APP/Contents/Resources/AppIcon.icns"
-cp .build/arm64-apple-macosx/release/ClickWheel "$APP/Contents/MacOS/ClickWheel"
+lipo -create .build/{arm64,x86_64}-apple-macosx/release/ClickWheel -output "$APP/Contents/MacOS/ClickWheel"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleURLSchemes</key><array><string>clickwheel</string><string>groovedock</string></array>
   </dict>
 </array>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

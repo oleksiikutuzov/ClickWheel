@@ -4,7 +4,7 @@ Guidance for AI agents and contributors working on **ClickWheel** *(formerly Gro
 
 ## Overview
 
-ClickWheel is a **vibecoded** (built conversationally with AI agents) native SwiftUI macOS 14+ Classic iPod Manager & audio downloader/converter for Apple Silicon (`dist/ClickWheel.app`). It targets stock-firmware Click Wheel iPods (up to 5.5G, including the 4th-gen monochrome `M9282`) with zero external Swift dependencies, direct binary `iTunesDB` manipulation, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion—designed with future support in mind for custom firmwares and Sprout Pi.
+ClickWheel is a **vibecoded** (built conversationally with AI agents) native SwiftUI macOS 13+ Classic iPod Manager & audio downloader/converter for Intel and Apple Silicon (`dist/ClickWheel.app`). It targets stock-firmware Click Wheel iPods (up to 5.5G, including the 4th-gen monochrome `M9282`) with zero external Swift dependencies, direct binary `iTunesDB` manipulation, `gamdl` Apple Music downloading, and `ffmpeg` / `ffprobe` audio conversion—designed with future support in mind for custom firmwares and Sprout Pi.
 
 Design principles:
 - Keep features focused and uncluttered—no bloated preference panes, no extra menu bar icon clutter, consistent card widths in Overview, and breathable button spacing.
@@ -13,7 +13,7 @@ Design principles:
 
 ## Repository Layout
 
-- `Package.swift` — SwiftPM executable manifest (`macOS 14+`, target `ClickWheel`).
+- `Package.swift` — SwiftPM executable manifest (`macOS 13+`, target `ClickWheel`).
 - `Sources/ClickWheel/App.swift` — SwiftUI interface (`NavigationSplitView`, toolbar, Liquid Glass helpers, Rich Now Playing bar + Lyrics popover, Tag Editor & Crate Digger sheets, top determinate progress banner, and 5 sections: Overview + Listening Stats, Music Library [Songs / Album Grid / 3-Pane Column Browser], Playlists [iPod + `Music.app`], Add & Download [Apple Music Search + On-Device AI DJ + Transfer Queue], Notes + Pocket Lyrics).
 - `Sources/ClickWheel/DockModel.swift` — `@MainActor final class DockModel: ObservableObject` holding UI state, legacy `UserDefaults` migration (`local.groovedock.app` → `local.clickwheel.app`), `AVFoundation` embedded artwork/lyrics cache, `AVAudioPlayer` / `AVPlayer` seekable playback, Apple Music catalog search state, mount/unmount observers, `SyncCancelToken`, and background task orchestration.
 - `Sources/ClickWheel/IPod.swift` — Pure-`Foundation` stock iPod manager: `SysInfo` parser, binary `iTunesDB` reader/writer (`mhbd`, `mhsd`, `mhlt`, `mhit`, `mhod`, `mhlp`, `mhyp`, `mhip`, `mhla`, `mhia`), `Play Counts` & `OTGPlaylistInfo` merging, on-device metadata/rating/Sound Check/audiobook patching, playlist upsert, orphan/missing/album-link repair, 4G compatibility checks, listening stats, snapshots (`iTunesDB.clickwheel.bak` + legacy `iTunesDB.groovedock.bak`), track extraction, and `/Notes` + paginated Pocket Lyrics CRUD.
@@ -90,7 +90,7 @@ Never modify a real mounted `/Volumes/...` iPod directly from shell commands unl
 1. **No UI Frameworks in Standalone-Tested Modules:** `Converter.swift`, `Gamdl.swift`, `IPod.swift`, `AgentBridge.swift`, `MusicAppBridge.swift`, `IntelligenceBridge.swift`, and `Updater.swift` are compiled standalone by `scripts/test.sh` without `SwiftUI` or `AppKit`. Do not import UI frameworks in those files.
 2. **Do Not Use Swift Macros (`@State`, `@Observable`, `#Preview`):** CommandLineTools Swift environments may lack `SwiftUIMacros`. Store mutable UI state as `@Published` properties on `DockModel` (`ObservableObject`) and bind via `@StateObject` / `@ObservedObject`. Keep `@main` on `ClickWheelEntry` with a **synchronous** `@MainActor static func main()`—never call `ClickWheelApp.main()` inside an `async main()` / `MainActor.run`.
 3. **Compiler & OS Guards:**
-   - Target `.macOS(.v14)` in `Package.swift`.
+   - Target `.macOS(.v13)` in `Package.swift`.
    - Guard native Liquid Glass (`Glass.regular`, `.glassEffect(...)`, `GlassEffectContainer`, `.buttonStyle(.glass)`, `.buttonStyle(.glassProminent)`) behind `#if compiler(>=6.2)` and `#available(macOS 26.0, *)`.
    - Guard native Liquid Glass tab pickers behind `#if compiler(>=6.4)` and `#available(macOS 27.0, *)` with `.segmented` fallback.
    - Guard Apple Intelligence behind `#if canImport(FoundationModels)`.

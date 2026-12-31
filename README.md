@@ -2,7 +2,7 @@
 
 *(formerly GrooveDock)*
 
-A native macOS app for managing **Classic Click Wheel iPods** on Apple Silicon (macOS 14+, with native macOS 26+ Liquid Glass UI)—built with stock-firmware iPods today and room to grow for custom firmwares and Sprout Pi. Sync your iPod with `Music.app` like an offline playlist, manage songs, playlists, ratings, and notes, convert local or Apple Music tracks into iPod-friendly audio, and optionally connect AI agents over CLI or MCP.
+A native macOS app for managing **Classic Click Wheel iPods** on Intel and Apple Silicon (macOS 13+, with native macOS 26+ Liquid Glass UI)—built with stock-firmware iPods today and room to grow for custom firmwares and Sprout Pi. Sync your iPod with `Music.app` like an offline playlist, manage songs, playlists, ratings, and notes, convert local or Apple Music tracks into iPod-friendly audio, and optionally connect AI agents over CLI or MCP.
 
 > [!NOTE]
 > **Heads up — ClickWheel is vibecoded.** It was built conversationally with AI agents rather than hand-crafted over years. It works well in daily use and includes safety checks (atomic database writes and automatic backups), **but you should still keep your own backup / snapshot of your iPod's music database** before making big changes. ClickWheel saves an initial backup automatically (`iTunesDB.clickwheel.bak`, and recognizes legacy `iTunesDB.groovedock.bak`) and lets you create/restore named snapshots right from **Overview**.
@@ -142,7 +142,7 @@ If running from your build checkout instead, point `"command"` at `/ABSOLUTE/PAT
 
 ## Build and Test
 
-Requires macOS 14+ on Apple Silicon with Swift / Xcode Command Line Tools (no external Swift package dependencies):
+Building requires a Swift 6+ toolchain with the macOS SDK and support for Intel and Apple Silicon (no external Swift package dependencies):
 
 ```zsh
 ./scripts/test.sh

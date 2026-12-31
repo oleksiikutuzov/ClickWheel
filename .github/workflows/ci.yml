@@ -18,10 +18,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compatibility:
+    name: Core tests and CLI (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install missing test dependencies
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            brew install ffmpeg
+          fi
+      - name: Run core tests and native CLI
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+          ./scripts/test.sh
+          swift run -c release ClickWheel --help
+
   macos-arm64:
-    name: Test & Package (macOS Apple Silicon)
+    needs: compatibility
+    name: Test on Apple Silicon & Package Universal App
     runs-on: xcode-27
-    timeout-minutes: 6
+    timeout-minutes: 12
     permissions:
       contents: write
     steps:
@@ -55,19 +85,21 @@ jobs:
       - name: Build & Sign ClickWheel.app
         run: ./scripts/build.sh
 
-      - name: Verify Headless Agent CLI
-        run: ./scripts/clickwheel --help
+      - name: Verify Universal Binary and Headless Agent CLI
+        run: |
+          lipo -verify_arch arm64 x86_64 dist/ClickWheel.app/Contents/MacOS/ClickWheel
+          ./scripts/clickwheel --help
 
       - name: Archive ClickWheel.app
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/ClickWheel.app ClickWheel-macOS-arm64.zip
-          shasum -a 256 ClickWheel-macOS-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/ClickWheel.app ClickWheel-macOS-universal.zip
+          shasum -a 256 ClickWheel-macOS-universal.zip
 
       - name: Upload App Bundle Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ClickWheel-macOS-arm64
-          path: ClickWheel-macOS-arm64.zip
+          name: ClickWheel-macOS-universal
+          path: ClickWheel-macOS-universal.zip
           retention-days: 14
 
       - name: Generate OTA Update Manifest
@@ -79,7 +111,7 @@ jobs:
           BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/ClickWheel.app/Contents/Info.plist)"
           swift -module-cache-path "$PWD/.build/module-cache" scripts/sign_update.swift \
             --manifest \
-            --zip ClickWheel-macOS-arm64.zip \
+            --zip ClickWheel-macOS-universal.zip \
             --version "$VERSION" \
             --build "$BUILD" \
             --repo "${{ github.repository }}" \
@@ -93,7 +125,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip latest.json --clobber
+            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-universal.zip latest.json --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-arm64.zip latest.json --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
+            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-universal.zip latest.json --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
           fi

@@ -586,7 +586,7 @@ private struct LyricsPopoverView: View {
             }
             Divider()
             if model.playingLyrics.isEmpty {
-                ContentUnavailableView("No Embedded Lyrics", systemImage: "quote.bubble", description: Text("This audio file does not contain embedded ©lyr / USLT lyrics."))
+                EmptyStateView("No Embedded Lyrics", systemImage: "quote.bubble", description: Text("This audio file does not contain embedded ©lyr / USLT lyrics."))
                     .frame(height: 180)
             } else {
                 ScrollView {
@@ -1082,13 +1082,13 @@ private struct LibraryView: View {
         if model.ipodVolume == nil {
             NoIPodView(model: model)
         } else if model.tracks.isEmpty {
-            ContentUnavailableView("iPod Library is Empty", systemImage: "music.note", description: Text("Use 'Add & Download' or 'Push Files…' to put music on your iPod."))
+            EmptyStateView("iPod Library is Empty", systemImage: "music.note", description: Text("Use 'Add & Download' or 'Push Files…' to put music on your iPod."))
         } else {
             Group {
                 switch model.libraryViewMode {
                 case .songs:
                     if model.filteredTracks.isEmpty {
-                        ContentUnavailableView.search(text: model.librarySearch)
+                        EmptyStateView.search(text: model.librarySearch)
                     } else {
                         TrackTableView(model: model, tracks: model.filteredTracks)
                     }
@@ -1107,7 +1107,7 @@ private struct LibraryView: View {
                         }
                     }
                     .liquidGlassTabs()
-                    .onChange(of: model.libraryViewMode) { _, _ in model.selectedAlbumKey = nil }
+                    .onChange(of: model.libraryViewMode) { _ in model.selectedAlbumKey = nil }
                 }
 
                 ToolbarItem(placement: .primaryAction) {
@@ -1293,7 +1293,7 @@ private struct AlbumBrowserContainer: View {
         } else {
             let groups = model.albumGroups
             if groups.isEmpty {
-                ContentUnavailableView.search(text: model.librarySearch)
+                EmptyStateView.search(text: model.librarySearch)
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 164, maximum: 210), spacing: 22)], spacing: 24) {
@@ -1687,7 +1687,7 @@ private struct PlaylistsView: View {
                 .liquidGlassTabs()
                 .padding(12)
                 .frame(maxWidth: .infinity)
-                .onChange(of: model.playlistSource) { _, newSrc in
+                .onChange(of: model.playlistSource) { newSrc in
                     if newSrc == .musicApp && model.musicAppPlaylists.isEmpty {
                         model.reloadMusicAppPlaylists()
                     }
@@ -1787,7 +1787,7 @@ private struct PlaylistsView: View {
                             Divider()
 
                             if resolved.isEmpty {
-                                ContentUnavailableView("Empty Playlist", systemImage: "music.note.list", description: Text("Right-click songs in Music Library, switch to 'Music.app' to sync a Mac playlist, or click 'AI Crate Digger…' in the toolbar."))
+                                EmptyStateView("Empty Playlist", systemImage: "music.note.list", description: Text("Right-click songs in Music Library, switch to 'Music.app' to sync a Mac playlist, or click 'AI Crate Digger…' in the toolbar."))
                             } else {
                                 List {
                                     ForEach(Array(playlist.trackIDs.enumerated()), id: \.offset) { index, tid in
@@ -1824,7 +1824,7 @@ private struct PlaylistsView: View {
                             }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ContentUnavailableView("No Playlists", systemImage: "text.badge.plus")
+                        EmptyStateView("No Playlists", systemImage: "text.badge.plus")
                     }
                 } else {
                     if let mpl = selectedMusicAppPlaylist {
@@ -1935,7 +1935,7 @@ private struct PlaylistsView: View {
                             }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ContentUnavailableView(
+                        EmptyStateView(
                             "No Music.app Playlists Found",
                             systemImage: "music.note.house",
                             description: Text("Create playlists in macOS Music.app and click Reload to browse or pin them for your iPod.")
@@ -2239,7 +2239,7 @@ private struct AIDiscoveryView: View {
                 .frame(maxWidth: .infinity)
                 Spacer()
             } else if model.aiPicks.isEmpty {
-                ContentUnavailableView(
+                EmptyStateView(
                     "On-Device AI Music Curator",
                     systemImage: "sparkles",
                     description: Text("Describe what you're in the mood for above. ClickWheel reads your Click Wheel listening stats locally, verifies real releases on Apple Music, and can download & copy them straight onto your iPod.")
@@ -2358,7 +2358,7 @@ private struct CatalogSearchView: View {
                 }
                 .liquidGlassTabs()
                 .fixedSize(horizontal: true, vertical: false)
-                .onChange(of: model.catalogEntity) { _, _ in
+                .onChange(of: model.catalogEntity) { _ in
                     if !model.catalogQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                         model.performCatalogSearch()
                     }
@@ -2380,10 +2380,10 @@ private struct CatalogSearchView: View {
                 Spacer()
             } else if model.catalogResults.isEmpty {
                 if model.catalogHasSearched && !model.catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    ContentUnavailableView.search(text: model.catalogQuery)
+                    EmptyStateView.search(text: model.catalogQuery)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ContentUnavailableView(
+                    EmptyStateView(
                         "Browse Apple Music Catalog",
                         systemImage: "music.quarternote.3",
                         description: Text("Search any artist, album, or song above to preview tracks and send lossless 16-bit / 44.1 kHz ALAC straight to your iPod via gamdl.")
@@ -2544,7 +2544,7 @@ private struct TransferQueuePane: View {
 
             List {
                 if model.jobs.isEmpty {
-                    ContentUnavailableView("Queue is Empty", systemImage: "arrow.down.circle", description: Text("Search in 'Apple Music Search', paste URLs above, or click 'Add Audio…' in the toolbar."))
+                    EmptyStateView("Queue is Empty", systemImage: "arrow.down.circle", description: Text("Search in 'Apple Music Search', paste URLs above, or click 'Add Audio…' in the toolbar."))
                 }
                 ForEach(model.jobs) { job in
                     VStack(alignment: .leading, spacing: 6) {
@@ -2746,15 +2746,48 @@ private struct NotesView: View {
     }
 }
 
+private struct EmptyStateView: View {
+    let title: String
+    let systemImage: String
+    let description: Text?
+
+    init(_ title: String, systemImage: String, description: Text? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.description = description
+    }
+
+    static func search(text: String) -> some View {
+        EmptyStateView("No Results for “\(text)”", systemImage: "magnifyingglass")
+    }
+
+    var body: some View {
+        if #available(macOS 14, *) {
+            ContentUnavailableView {
+                Label(title, systemImage: systemImage)
+            } description: {
+                description
+            }
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: systemImage).font(.largeTitle).foregroundStyle(.secondary)
+                Text(title).font(.headline)
+                description?.foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
 private struct NoIPodView: View {
     @ObservedObject var model: DockModel
     var body: some View {
-        ContentUnavailableView {
-            Label("Connect Your iPod", systemImage: "ipod")
-                .symbolRenderingMode(.hierarchical)
-        } description: {
-            Text("Plug in a classic iPod in Disk Mode / USB storage, or select a mounted volume in /Volumes. You can still search Apple Music & convert audio anytime in 'Add & Download'.")
-        } actions: {
+        VStack(spacing: 8) {
+            EmptyStateView("Connect Your iPod", systemImage: "ipod",
+                           description: Text("Plug in a classic iPod in Disk Mode / USB storage, or select a mounted volume in /Volumes. You can still search Apple Music & convert audio anytime in 'Add & Download'."))
+                .fixedSize(horizontal: false, vertical: true)
             LiquidGlassBar(spacing: 14) {
                 Button("Select iPod Volume…", action: model.chooseIPod).glassButton(prominent: true)
                 Button("Open Add & Download") { model.section = .addMusic }.glassButton()
