@@ -1,7 +1,9 @@
 import CryptoKit
 import Foundation
 func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T, _ message: String = "") { precondition(a == b, "Expected equal: \(a) vs \(b) \(message)") }
-func XCTAssertNotEqual<T: Equatable>(_ a: T, _ b: T) { precondition(a != b) }
+func XCTAssertNotEqual<T: Equatable>(_ a: T, _ b: T, file: StaticString = #file, line: UInt = #line) {
+    precondition(a != b, "Expected distinct values, both were \(a)", file: file, line: line)
+}
 func XCTAssertTrue(_ a: Bool) { precondition(a) }
 func XCTAssertFalse(_ a: Bool) { precondition(!a) }
 func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSError(domain: "Test", code: 1) }; return value }
