@@ -19,8 +19,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.clickwheel.app</string>
 <key>CFBundleName</key><string>ClickWheel</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
-<key>CFBundleVersion</key><string>9</string>
+<key>CFBundleShortVersionString</key><string>1.3.1</string>
+<key>CFBundleVersion</key><string>10</string>
 <key>NSAppleMusicUsageDescription</key><string>ClickWheel reads your Music.app playlists, play counts, and star ratings so you can sync them with your Classic iPod.</string>
 <key>NSAppleEventsUsageDescription</key><string>ClickWheel syncs star ratings and Click Wheel play counts with Music.app.</string>
 <key>CFBundleURLTypes</key>

@@ -53,11 +53,12 @@ func XCTUnwrap<T>(_ value: T?) throws -> T { guard let value else { throw NSErro
         let tags = try MediaInfo.parse(checked.stdout).tags
         XCTAssertEqual(tags["track"], "3/12"); XCTAssertEqual(tags["disc"], "2/2")
         XCTAssertEqual(tags["artist"], "Test Artist")
-        let before = try Data(contentsOf: output)
-        let duplicate = try await CommandRunner().run(ffmpeg, arguments)
-        XCTAssertNotEqual(duplicate.status, 0)
-        let after = try Data(contentsOf: output)
-        XCTAssertEqual(after, before)
+        // Some FFmpeg versions exit successfully when -n skips an existing file.
+        let existingContents = Data("Preserve the existing destination".utf8)
+        try existingContents.write(to: output)
+        XCTAssertTrue(arguments.contains("-n"))
+        _ = try await CommandRunner().run(ffmpeg, arguments)
+        XCTAssertEqual(try Data(contentsOf: output), existingContents)
     }
     func testCancellationAndSeparateStreams() async throws {
         let runner = CommandRunner()
