@@ -104,7 +104,10 @@ jobs:
 
       - name: Verify Universal Binary and Headless Agent CLI
         run: |
-          lipo -verify_arch arm64 x86_64 dist/ClickWheel.app/Contents/MacOS/ClickWheel
+          architectures="$(lipo -archs dist/ClickWheel.app/Contents/MacOS/ClickWheel)"
+          for architecture in arm64 x86_64; do
+            [[ " $architectures " == *" $architecture "* ]]
+          done
           ./scripts/clickwheel --help
 
       - name: Archive ClickWheel.app
