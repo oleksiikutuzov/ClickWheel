@@ -34,7 +34,24 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v7
+      - name: Install Intel FFmpeg test tools
+        if: matrix.runner == 'macos-15-intel'
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir intel-ffmpeg
+          cd intel-ffmpeg
+          for tool in ffmpeg ffprobe; do
+            curl --fail --location --retry 3 --silent --show-error \
+              "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/${tool}-darwin-x64" -o "$tool"
+          done
+          shasum -a 256 -c <<'CHECKSUMS'
+          ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894  ffmpeg
+          fa3add0ce901f7241abe0dfc0155d958fc834aca3f8ce61f87cc712ae669c1e0  ffprobe
+          CHECKSUMS
+          chmod +x ffmpeg ffprobe
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Install missing test dependencies
+        if: matrix.runner == 'macos-15'
         run: |
           if ! command -v ffmpeg || ! command -v ffprobe; then
             brew install ffmpeg
