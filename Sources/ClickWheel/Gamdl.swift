@@ -317,7 +317,13 @@ enum Gamdl {
                 }
             }
         }
-        if let region = Locale.current.region?.identifier.lowercased(),
+        let localeRegion: String?
+        if #available(macOS 13, *) {
+            localeRegion = Locale.current.region?.identifier
+        } else {
+            localeRegion = Locale.current.regionCode
+        }
+        if let region = localeRegion?.lowercased(),
            region.count == 2, region.allSatisfy({ $0.isLetter }) {
             return region
         }

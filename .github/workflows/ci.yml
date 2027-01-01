@@ -29,7 +29,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -102,12 +102,23 @@ jobs:
       - name: Build & Sign ClickWheel.app
         run: ./scripts/build.sh
 
-      - name: Verify Universal Binary and Headless Agent CLI
+      - name: Verify Big Sur deployment and universal app
         run: |
-          architectures="$(lipo -archs dist/ClickWheel.app/Contents/MacOS/ClickWheel)"
-          for architecture in arm64 x86_64; do
-            [[ " $architectures " == *" $architecture "* ]]
+          app=dist/ClickWheel.app
+          executable="$app/Contents/MacOS/ClickWheel"
+          runtime="$app/Contents/Frameworks/libswift_Concurrency.dylib"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 11.0
+          for binary in "$executable" "$runtime"; do
+            architectures="$(lipo -archs "$binary")"
+            for architecture in arm64 x86_64; do
+              [[ " $architectures " == *" $architecture "* ]]
+            done
           done
+          for architecture in arm64 x86_64; do
+            minimum="$(otool -arch "$architecture" -l "$executable" | awk '$1 == "minos" {print $2}')"
+            test "$minimum" = 11.0
+          done
+          codesign --verify --deep --strict --all-architectures "$app"
           ./scripts/clickwheel --help
 
       - name: Archive ClickWheel.app

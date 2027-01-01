@@ -466,7 +466,7 @@ enum MusicAppBridge {
         // 2. Check IOUSBHostDevice for Classic USB Mass Storage iPods (bus charging current in mA)
         for className in ["IOUSBHostDevice", "IOUSBDevice"] {
             var iter: io_iterator_t = 0
-            guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(className), &iter) == KERN_SUCCESS else { continue }
+            guard IOServiceGetMatchingServices(mach_port_t(MACH_PORT_NULL), IOServiceMatching(className), &iter) == KERN_SUCCESS else { continue }
             defer { IOObjectRelease(iter) }
 
             var service = IOIteratorNext(iter)

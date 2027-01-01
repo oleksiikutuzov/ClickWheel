@@ -695,49 +695,51 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private nonisolated static func extractEmbeddedArtworkData(from url: URL) async -> Data? {
-        let asset = AVURLAsset(url: url)
-        if let common = try? await asset.load(.commonMetadata) {
-            for item in common where item.commonKey == .commonKeyArtwork {
-                if let data = try? await item.load(.dataValue), !data.isEmpty {
-                    return data
-                }
+    private nonisolated static func metadataItems(from asset: AVURLAsset, includeCommon: Bool) async -> [AVMetadataItem] {
+        if #available(macOS 12, *) {
+            var items = includeCommon ? ((try? await asset.load(.commonMetadata)) ?? []) : []
+            for format in (try? await asset.load(.availableMetadataFormats)) ?? [] {
+                items += (try? await asset.loadMetadata(for: format)) ?? []
             }
+            return items
         }
-        if let formats = try? await asset.load(.availableMetadataFormats) {
-            for fmt in formats {
-                guard let items = try? await asset.loadMetadata(for: fmt) else { continue }
-                for item in items where item.commonKey == .commonKeyArtwork
-                    || item.identifier == .iTunesMetadataCoverArt
-                    || item.identifier == .id3MetadataAttachedPicture {
-                    if let data = try? await item.load(.dataValue), !data.isEmpty {
-                        return data
-                    }
-                }
+        let common = includeCommon ? asset.commonMetadata : []
+        return common + asset.availableMetadataFormats.flatMap { asset.metadata(forFormat: $0) }
+    }
+
+    private nonisolated static func extractEmbeddedArtworkData(from url: URL) async -> Data? {
+        let items = await metadataItems(from: AVURLAsset(url: url), includeCommon: true)
+        for item in items where item.commonKey == .commonKeyArtwork
+            || item.identifier == .iTunesMetadataCoverArt
+            || item.identifier == .id3MetadataAttachedPicture {
+            let data: Data?
+            if #available(macOS 12, *) {
+                data = try? await item.load(.dataValue)
+            } else {
+                data = item.dataValue
             }
+            if let data, !data.isEmpty { return data }
         }
         return nil
     }
 
     private nonisolated static func extractEmbeddedLyrics(from url: URL) async -> String? {
-        let asset = AVURLAsset(url: url)
-        if let formats = try? await asset.load(.availableMetadataFormats) {
-            for fmt in formats {
-                guard let items = try? await asset.loadMetadata(for: fmt) else { continue }
-                for item in items {
-                    let rawID = item.identifier?.rawValue.lowercased() ?? ""
-                    let keyStr = (item.key as? String)?.lowercased() ?? ""
-                    if item.identifier == .iTunesMetadataLyrics
-                        || item.identifier == .id3MetadataUnsynchronizedLyric
-                        || item.identifier == .id3MetadataSynchronizedLyric
-                        || rawID.contains("lyr")
-                        || keyStr.contains("lyr") {
-                        if let text = try? await item.load(.stringValue) {
-                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty { return trimmed }
-                        }
-                    }
-                }
+        let items = await metadataItems(from: AVURLAsset(url: url), includeCommon: false)
+        for item in items {
+            let rawID = item.identifier?.rawValue.lowercased() ?? ""
+            let key = (item.key as? String)?.lowercased() ?? ""
+            guard item.identifier == .iTunesMetadataLyrics
+                || item.identifier == .id3MetadataUnsynchronizedLyric
+                || item.identifier == .id3MetadataSynchronizedLyric
+                || rawID.contains("lyr") || key.contains("lyr") else { continue }
+            let text: String?
+            if #available(macOS 12, *) {
+                text = try? await item.load(.stringValue)
+            } else {
+                text = item.stringValue
+            }
+            if let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
             }
         }
         if let probe = Conversion.discover("ffprobe"),

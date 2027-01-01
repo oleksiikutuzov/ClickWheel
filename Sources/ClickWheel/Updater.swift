@@ -141,6 +141,29 @@ enum Updater {
         }
     }
 
+    private static func downloadLegacy(_ request: URLRequest, to destination: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            URLSession.shared.downloadTask(with: request) { location, response, error in
+                do {
+                    if let error { throw error }
+                    guard let http = response as? HTTPURLResponse else {
+                        throw updaterError("Update download returned an invalid response.")
+                    }
+                    guard http.statusCode == 200 else {
+                        throw updaterError("Download failed with HTTP \(http.statusCode).")
+                    }
+                    guard let finalURL = http.url, isAllowedDownloadURL(finalURL), let location else {
+                        throw updaterError("Blocked untrusted redirect URL during update download.")
+                    }
+                    try FileManager.default.moveItem(at: location, to: destination)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }.resume()
+        }
+    }
+
     static func downloadAndPrepareUpdate(
         manifest: UpdateManifest,
         publicKeyBase64: String = Updater.publicKeyBase64,
@@ -160,44 +183,49 @@ enum Updater {
             var req = URLRequest(url: downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
             req.setValue("ClickWheel-Updater", forHTTPHeaderField: "User-Agent")
 
-            let (bytes, response) = try await URLSession.shared.bytes(for: req)
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                throw updaterError("Download failed with HTTP \(http.statusCode).")
-            }
-            if let finalURL = response.url, !isAllowedDownloadURL(finalURL) {
-                throw updaterError("Blocked untrusted redirect URL during update download.")
-            }
+            if #available(macOS 12, *) {
+                let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    throw updaterError("Download failed with HTTP \(http.statusCode).")
+                }
+                if let finalURL = response.url, !isAllowedDownloadURL(finalURL) {
+                    throw updaterError("Blocked untrusted redirect URL during update download.")
+                }
 
-            let totalBytes = response.expectedContentLength
-            fm.createFile(atPath: zipURL.path, contents: nil)
-            let outHandle = try FileHandle(forWritingTo: zipURL)
-            defer { try? outHandle.close() }
+                let totalBytes = response.expectedContentLength
+                fm.createFile(atPath: zipURL.path, contents: nil)
+                let outHandle = try FileHandle(forWritingTo: zipURL)
+                defer { try? outHandle.close() }
 
-            var buffer = Data()
-            buffer.reserveCapacity(65_536)
-            var downloadedBytes: Int64 = 0
-            var lastReportedStep = -1
+                var buffer = Data()
+                buffer.reserveCapacity(65_536)
+                var downloadedBytes: Int64 = 0
+                var lastReportedStep = -1
 
-            for try await byte in bytes {
-                buffer.append(byte)
-                downloadedBytes += 1
-                if buffer.count >= 65_536 {
-                    try outHandle.write(contentsOf: buffer)
-                    buffer.removeAll(keepingCapacity: true)
-                    if totalBytes > 0 {
-                        let pct = Int((Double(downloadedBytes) / Double(totalBytes)) * 100)
-                        if pct != lastReportedStep {
-                            lastReportedStep = pct
-                            let fraction = min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
-                            onProgress("Downloading ClickWheel \(UpdateManifest.cleanVersion(manifest.version))…", fraction)
+                for try await byte in bytes {
+                    buffer.append(byte)
+                    downloadedBytes += 1
+                    if buffer.count >= 65_536 {
+                        try outHandle.write(contentsOf: buffer)
+                        buffer.removeAll(keepingCapacity: true)
+                        if totalBytes > 0 {
+                            let pct = Int((Double(downloadedBytes) / Double(totalBytes)) * 100)
+                            if pct != lastReportedStep {
+                                lastReportedStep = pct
+                                let fraction = min(1.0, max(0.0, Double(downloadedBytes) / Double(totalBytes)))
+                                onProgress("Downloading ClickWheel \(UpdateManifest.cleanVersion(manifest.version))…", fraction)
+                            }
                         }
                     }
                 }
+                if !buffer.isEmpty {
+                    try outHandle.write(contentsOf: buffer)
+                }
+                try outHandle.close()
+            } else {
+                onProgress("Downloading ClickWheel \(UpdateManifest.cleanVersion(manifest.version))…", nil)
+                try await downloadLegacy(req, to: zipURL)
             }
-            if !buffer.isEmpty {
-                try outHandle.write(contentsOf: buffer)
-            }
-            try outHandle.close()
 
             onProgress("Verifying checksum & signature…", nil)
             try verifyUpdateArchive(at: zipURL, manifest: manifest, publicKeyBase64: publicKeyBase64)

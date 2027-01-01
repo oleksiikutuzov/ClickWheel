@@ -22,7 +22,71 @@ private func formatHoursMinutes(_ seconds: Double) -> String {
 
 // MARK: - Liquid Glass Design Helpers (macOS 26+ native with fallback)
 
+private extension Text {
+    func compatibleMonospacedDigit() -> Text {
+        if #available(macOS 12, *) { return monospacedDigit() }
+        return self
+    }
+}
+
+private func formatDateAndTime(_ date: Date) -> String {
+    DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
+}
+
 private extension View {
+    @ViewBuilder
+    func chromeBackground<S: Shape>(_ shape: S, thin: Bool) -> some View {
+        if #available(macOS 12, *) {
+            background(thin ? Material.ultraThin : Material.regular, in: shape)
+        } else {
+            background(shape.fill(Color(NSColor.windowBackgroundColor)))
+        }
+    }
+
+    @ViewBuilder
+    func legacyButtonStyle(prominent: Bool) -> some View {
+        if #available(macOS 12, *), prominent {
+            buttonStyle(.borderedProminent)
+        } else {
+            buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    func numericTransition() -> some View {
+        if #available(macOS 14, *) { contentTransition(.numericText()) } else { self }
+    }
+
+    @ViewBuilder
+    func hierarchicalSymbol() -> some View {
+        if #available(macOS 12, *) { symbolRenderingMode(.hierarchical) } else { self }
+    }
+
+    @ViewBuilder
+    func selectableText() -> some View {
+        if #available(macOS 12, *) { textSelection(.enabled) } else { self }
+    }
+
+    @ViewBuilder
+    func groupedForm() -> some View {
+        if #available(macOS 13, *) { formStyle(.grouped) } else { self }
+    }
+
+    @ViewBuilder
+    func librarySearchField(text: Binding<String>) -> some View {
+        let prompt = "Search title, artist, album, genre, or year"
+        if #available(macOS 12, *) {
+            searchable(text: text, prompt: Text(prompt))
+        } else {
+            VStack(spacing: 0) {
+                TextField(prompt, text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .padding()
+                self
+            }
+        }
+    }
+
     @ViewBuilder
     func liquidGlassCapsule(interactive: Bool = false, tint: Color? = nil) -> some View {
         #if compiler(>=6.2)
@@ -30,11 +94,11 @@ private extension View {
             let base = interactive ? Glass.regular.interactive() : Glass.regular
             self.glassEffect(base.tint(tint), in: Capsule())
         } else {
-            self.background(.ultraThinMaterial, in: Capsule())
+            self.chromeBackground(Capsule(), thin: true)
                 .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         }
         #else
-        self.background(.ultraThinMaterial, in: Capsule())
+        self.chromeBackground(Capsule(), thin: true)
             .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         #endif
     }
@@ -46,11 +110,11 @@ private extension View {
         if #available(macOS 26.0, *) {
             self.glassEffect(Glass.regular.tint(tint), in: shape)
         } else {
-            self.background(.regularMaterial, in: shape)
+            self.chromeBackground(shape, thin: false)
                 .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         }
         #else
-        self.background(.regularMaterial, in: shape)
+        self.chromeBackground(shape, thin: false)
             .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         #endif
     }
@@ -58,8 +122,8 @@ private extension View {
     @ViewBuilder
     func surfaceCard(cornerRadius: CGFloat = 18) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        self.background(Color.primary.opacity(0.035), in: shape)
-            .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.75))
+        self.background(shape.fill(Color.primary.opacity(0.035)))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
 
     @ViewBuilder
@@ -72,18 +136,10 @@ private extension View {
                 self.buttonStyle(.glass)
             }
         } else {
-            if prominent {
-                self.buttonStyle(.borderedProminent)
-            } else {
-                self.buttonStyle(.bordered)
-            }
+            legacyButtonStyle(prominent: prominent)
         }
         #else
-        if prominent {
-            self.buttonStyle(.borderedProminent)
-        } else {
-            self.buttonStyle(.bordered)
-        }
+        legacyButtonStyle(prominent: prominent)
         #endif
     }
 
@@ -173,14 +229,14 @@ private struct ArtworkThumbnail: View {
                     LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: "opticaldisc.fill")
                         .font(.system(size: size * 0.42, weight: .light))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.white.opacity(0.82))
+                        .hierarchicalSymbol()
+                        .foregroundColor(.white.opacity(0.82))
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.5))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
     }
 }
 
@@ -198,14 +254,14 @@ private struct StarRatingInline: View {
                     } label: {
                         Image(systemName: idx <= stars ? "star.fill" : "star")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(idx <= stars ? Color.yellow : Color.secondary.opacity(0.32))
+                            .foregroundColor(idx <= stars ? Color.yellow : Color.secondary.opacity(0.32))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Rate \(idx) star\(idx == 1 ? "" : "s")")
                 } else if idx <= stars {
                     Image(systemName: "star.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(Color.yellow)
+                        .foregroundColor(Color.yellow)
                 }
             }
         }
@@ -240,24 +296,30 @@ struct ContentView: View {
         }
     }
 
+    private var sidebarSelection: Binding<DockSection?> {
+        Binding(get: { model.section }, set: { if let section = $0 { model.section = section } })
+    }
+
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            List(DockSection.allCases, selection: $model.section) { item in
-                HStack(spacing: 8) {
-                    Label(item.rawValue, systemImage: item.icon)
-                        .symbolRenderingMode(.hierarchical)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    if let count = sidebarCount(for: item) {
-                        Text("\(count)")
-                            .font(.caption2.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
+            List(selection: sidebarSelection) {
+                ForEach(DockSection.allCases) { item in
+                    HStack(spacing: 8) {
+                        Label(item.rawValue, systemImage: item.icon)
+                            .hierarchicalSymbol()
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        if let count = sidebarCount(for: item) {
+                            Text("\(count)")
+                                .font(.caption2.weight(.medium))
+                                .compatibleMonospacedDigit()
+                                .foregroundColor(.secondary)
+                                .numericTransition()
+                        }
                     }
+                    .padding(.vertical, 3)
+                    .tag(item)
                 }
-                .padding(.vertical, 3)
-                .tag(item)
             }
 
             // Floating Liquid Glass Device Dock Card in Sidebar
@@ -266,8 +328,8 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "ipod")
                             .font(.system(size: 22, weight: .medium))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.tint)
+                            .hierarchicalSymbol()
+                            .foregroundColor(.accentColor)
                         Text(info.name)
                             .font(.callout.weight(.semibold))
                             .lineLimit(1)
@@ -290,20 +352,20 @@ struct ContentView: View {
                         let used = Double(max(0, info.totalBytes - info.freeBytes))
                         ProgressView(value: used, total: Double(info.totalBytes))
                             .controlSize(.mini)
-                            .tint(.accentColor)
+                            .accentColor(.accentColor)
                     }
 
                     HStack(spacing: 6) {
                         Text("\(formatBytes(info.freeBytes)) free")
                             .lineLimit(1)
                             .layoutPriority(1)
-                            .contentTransition(.numericText())
+                            .numericTransition()
                         Spacer(minLength: 6)
                         if let pwr = model.powerStatus {
                             HStack(spacing: 3) {
                                 Image(systemName: pwr.symbolName)
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(pwr.isCharging ? Color.green : Color.orange)
+                                    .foregroundColor(pwr.isCharging ? Color.green : Color.orange)
                                 Text(pwr.batteryPercent.map { "\($0)%" } ?? (pwr.usbCurrentMa.map { "\($0) mA" } ?? "USB"))
                                     .lineLimit(1)
                             }
@@ -311,11 +373,11 @@ struct ContentView: View {
                         }
                     }
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.secondary)
                 } else {
                     HStack(spacing: 8) {
-                        Image(systemName: "ipod").foregroundStyle(.secondary)
-                        Text("No iPod Connected").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        Image(systemName: "ipod").foregroundColor(.secondary)
+                        Text("No iPod Connected").font(.caption.weight(.medium)).foregroundColor(.secondary)
                         Spacer()
                     }
                     Button("Select iPod…", action: model.chooseIPod)
@@ -328,7 +390,6 @@ struct ContentView: View {
             .liquidGlassCard(cornerRadius: 16)
             .padding(12)
         }
-        .navigationSplitViewColumnWidth(min: 215, ideal: 236, max: 270)
     }
 
     @ViewBuilder
@@ -346,8 +407,8 @@ struct ContentView: View {
     private var topBannerView: some View {
         if !model.message.isEmpty {
             HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                Text(model.message).font(.callout).foregroundStyle(.primary).textSelection(.enabled)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
+                Text(model.message).font(.callout).foregroundColor(.primary).selectableText()
                 Spacer(minLength: 12)
                 Button("Dismiss") { model.message = "" }.glassButton()
             }
@@ -364,8 +425,8 @@ struct ContentView: View {
                         Spacer(minLength: 10)
                         Text("\(Int((clamped * 100).rounded()))%")
                             .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .compatibleMonospacedDigit()
+                            .foregroundColor(.secondary)
                         if !model.installingUpdate {
                             Button("Stop") { model.cancel() }
                                 .glassButton()
@@ -373,7 +434,7 @@ struct ContentView: View {
                         }
                     }
                     ProgressView(value: clamped)
-                        .tint(.accentColor)
+                        .accentColor(.accentColor)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .liquidGlassCard(cornerRadius: 16)
@@ -381,7 +442,7 @@ struct ContentView: View {
             } else {
                 HStack(spacing: 12) {
                     if model.running { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "sparkles").foregroundStyle(.tint) }
+                    else { Image(systemName: "sparkles").foregroundColor(.accentColor) }
                     Text(model.infoBanner).font(.callout).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 12)
                     if model.running {
@@ -404,7 +465,7 @@ struct ContentView: View {
             }
         } else if let update = model.availableUpdate, !model.running {
             HStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+                Image(systemName: "arrow.down.circle.fill").foregroundColor(.accentColor)
                 Text("ClickWheel \(UpdateManifest.cleanVersion(update.version)) is available")
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
@@ -438,16 +499,33 @@ struct ContentView: View {
         }
     }
 
+    private var detailView: some View {
+        activeSectionView
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(model.section.rawValue)
+            .navigationSubtitle(subtitleText)
+    }
+
     var body: some View {
-        NavigationSplitView {
-            sidebarView
-        } detail: {
-            activeSectionView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle(model.section.rawValue)
-                .navigationSubtitle(subtitleText)
-                .safeAreaInset(edge: .top) { topBannerView }
-                .safeAreaInset(edge: .bottom) { bottomNowPlayingView }
+        Group {
+            if #available(macOS 13, *) {
+                NavigationSplitView {
+                    sidebarView.navigationSplitViewColumnWidth(min: 215, ideal: 236, max: 270)
+                } detail: {
+                    detailView
+                        .safeAreaInset(edge: .top) { topBannerView }
+                        .safeAreaInset(edge: .bottom) { bottomNowPlayingView }
+                }
+            } else {
+                NavigationView {
+                    sidebarView.frame(minWidth: 215, idealWidth: 236, maxWidth: 270)
+                    VStack(spacing: 0) {
+                        topBannerView
+                        detailView
+                        bottomNowPlayingView
+                    }
+                }
+            }
         }
         .sheet(isPresented: $model.showTagEditor) {
             TagEditorSheet(model: model)
@@ -478,7 +556,7 @@ private struct RichNowPlayingBar: View {
                 HStack(spacing: 8) {
                     Text(model.playingSubtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
                     if let track = model.playingTrack {
                         StarRatingInline(stars: track.stars) { newStars in
@@ -492,7 +570,7 @@ private struct RichNowPlayingBar: View {
             // Scrubber
             HStack(spacing: 8) {
                 Text(formatClock(model.playbackTime))
-                    .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                    .font(.caption2).compatibleMonospacedDigit().foregroundColor(.secondary)
                     .frame(width: 34, alignment: .trailing)
                 Slider(
                     value: Binding(
@@ -504,7 +582,7 @@ private struct RichNowPlayingBar: View {
                 .controlSize(.small)
                 .frame(minWidth: 80, maxWidth: 210)
                 Text(formatClock(model.playbackDuration))
-                    .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                    .font(.caption2).compatibleMonospacedDigit().foregroundColor(.secondary)
                     .frame(width: 34, alignment: .leading)
             }
 
@@ -537,7 +615,7 @@ private struct RichNowPlayingBar: View {
                         model.showLyricsPopover.toggle()
                     } label: {
                         Image(systemName: model.playingLyrics.isEmpty ? "quote.bubble" : "quote.bubble.fill")
-                            .foregroundStyle(model.playingLyrics.isEmpty ? Color.secondary : Color.accentColor)
+                            .foregroundColor(model.playingLyrics.isEmpty ? Color.secondary : Color.accentColor)
                             .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.borderless)
@@ -550,7 +628,7 @@ private struct RichNowPlayingBar: View {
 
                 Button(action: model.stopPlayback) {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(.borderless)
@@ -573,7 +651,7 @@ private struct LyricsPopoverView: View {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.playingTitle).font(.headline).lineLimit(1)
-                    Text(model.playingSubtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(model.playingSubtitle).font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if let track = model.playingTrack, !model.playingLyrics.isEmpty {
@@ -592,7 +670,7 @@ private struct LyricsPopoverView: View {
                 ScrollView {
                     Text(model.playingLyrics)
                         .font(.callout)
-                        .textSelection(.enabled)
+                        .selectableText()
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 320)
@@ -617,21 +695,22 @@ private struct OverviewView: View {
                         HStack(spacing: 18) {
                             ZStack {
                                 Circle()
-                                    .fill(.tint.opacity(0.14))
+                                    .fill(Color.accentColor.opacity(0.14))
                                     .frame(width: 62, height: 62)
                                 Image(systemName: "ipod")
                                     .font(.system(size: 32, weight: .medium))
-                                    .symbolRenderingMode(.hierarchical)
-                                    .foregroundStyle(.tint)
+                                    .hierarchicalSymbol()
+                                    .foregroundColor(.accentColor)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(info.name).font(.system(size: 28, weight: .bold, design: .rounded))
-                                Text([
+                                let deviceDetails: [String?] = [
                                     info.modelNumber.isEmpty ? "Classic Stock iPod" : "Model \(info.modelNumber)",
                                     info.firmwareVersion.isEmpty ? nil : "Firmware \(info.firmwareVersion)",
                                     info.fileSystem
-                                ].compactMap { $0 }.joined(separator: " · "))
-                                .font(.callout).foregroundStyle(.secondary)
+                                ]
+                                Text(deviceDetails.compactMap { $0 }.joined(separator: " · "))
+                                .font(.callout).foregroundColor(.secondary)
                             }
                             Spacer()
                         }
@@ -640,15 +719,15 @@ private struct OverviewView: View {
                             let used = max(0, info.totalBytes - info.freeBytes)
                             VStack(alignment: .leading, spacing: 7) {
                                 ProgressView(value: Double(used), total: Double(info.totalBytes))
-                                    .tint(.accentColor)
+                                    .accentColor(.accentColor)
                                 HStack {
                                     Text("Audio: \(formatBytes(info.audioBytes)) · Total Used: \(formatBytes(used))")
                                     Spacer()
                                     Text("\(formatBytes(info.freeBytes)) available of \(formatBytes(info.totalBytes))")
                                 }
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
+                                .foregroundColor(.secondary)
+                                .numericTransition()
                             }
                         }
 
@@ -678,12 +757,12 @@ private struct OverviewView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Label("Health, Sound Check & Music.app Sync", systemImage: "stethoscope")
                             .font(.headline)
-                            .symbolRenderingMode(.hierarchical)
+                            .hierarchicalSymbol()
 
                         if let health = model.health {
                             HStack(spacing: 8) {
                                 Image(systemName: health.isHealthy ? "checkmark.seal.fill" : "wrench.and.screwdriver.fill")
-                                    .foregroundStyle(health.isHealthy ? Color.green : Color.orange)
+                                    .foregroundColor(health.isHealthy ? Color.green : Color.orange)
                                 Text(health.isHealthy
                                      ? "iTunesDB is clean, album-linked, and in sync with iPod_Control/Music."
                                      : "Maintenance items detected on iPod:")
@@ -691,19 +770,19 @@ private struct OverviewView: View {
                             }
                             if !health.missingTrackIDs.isEmpty {
                                 Text("• \(health.missingTrackIDs.count) dead database track\(health.missingTrackIDs.count == 1 ? "" : "s") with missing audio files")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundColor(.secondary)
                             }
                             if !health.orphanedFiles.isEmpty {
                                 Text("• \(health.orphanedFiles.count) orphaned audio file\(health.orphanedFiles.count == 1 ? "" : "s") (\(formatBytes(health.orphanedBytes))) in iPod_Control/Music not indexed in iTunesDB")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundColor(.secondary)
                             }
                             if health.unlinkedAlbumTracks > 0 {
                                 Text("• \(health.unlinkedAlbumTracks) track\(health.unlinkedAlbumTracks == 1 ? "" : "s") missing album table links (blocks macOS Play Counts sync until repaired)")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundColor(.secondary)
                             }
                             if health.hasPendingPlayCounts || health.pendingOTGCount > 0 {
                                 Text("• Unsynced road data: \(health.hasPendingPlayCounts ? "Play Counts & Ratings" : "")\(health.hasPendingPlayCounts && health.pendingOTGCount > 0 ? " + " : "")\(health.pendingOTGCount > 0 ? "\(health.pendingOTGCount) Click Wheel On-The-Go playlist(s)" : "")")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundColor(.secondary)
                             }
                         }
 
@@ -754,16 +833,16 @@ private struct OverviewView: View {
                                 HStack(spacing: 8) {
                                     Label("Apple Music Library Bridge", systemImage: "arrow.triangle.2.circlepath.circle.fill")
                                         .font(.headline)
-                                        .symbolRenderingMode(.hierarchical)
+                                        .hierarchicalSymbol()
                                     if let syncedDate = model.lastMusicSyncDate {
-                                        Text("· Last synced \(syncedDate.formatted(date: .abbreviated, time: .shortened))")
+                                        Text("· Last synced \(formatDateAndTime(syncedDate))")
                                             .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundColor(.secondary)
                                     }
                                 }
                                 Text("Treats your iPod like an offline Apple Music download: imports missing tracks to Music.app, removes offline tracks deleted from your library, and syncs Click Wheel +plays, skips, Last Played, ★/Favorites & playlists.")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundColor(.secondary)
                             }
                             Spacer()
                             LiquidGlassBar(spacing: 10) {
@@ -793,7 +872,7 @@ private struct OverviewView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 if let p = model.bannerProgress {
                                     ProgressView(value: min(1.0, max(0.0, p)))
-                                        .tint(.accentColor)
+                                        .accentColor(.accentColor)
                                 } else {
                                     ProgressView()
                                         .progressViewStyle(.linear)
@@ -801,14 +880,14 @@ private struct OverviewView: View {
                                 HStack(spacing: 8) {
                                     Text(model.infoBanner)
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundColor(.secondary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Spacer(minLength: 8)
                                     if let p = model.bannerProgress {
                                         Text("\(Int((min(1.0, max(0.0, p)) * 100).rounded()))%")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
                                     }
                                 }
                             }
@@ -832,7 +911,7 @@ private struct OverviewView: View {
                             HStack(spacing: 14) {
                                 Label("Pinned Playlists", systemImage: "pin.fill")
                                     .font(.headline)
-                                    .symbolRenderingMode(.hierarchical)
+                                    .hierarchicalSymbol()
                                 Spacer()
                                 Toggle("Auto-sync when iPod connects", isOn: $model.autoSyncPinnedOnConnect)
                                     .font(.callout)
@@ -846,14 +925,14 @@ private struct OverviewView: View {
                                 Divider()
                                 HStack(spacing: 12) {
                                     Image(systemName: pin.source == .musicApp ? "music.note.house" : "apple.logo")
-                                        .foregroundStyle(.secondary)
+                                        .foregroundColor(.secondary)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(pin.name).font(.callout.weight(.medium))
                                         Text(
                                             (pin.source == .musicApp ? "Music.app Playlist" : "Apple Music Playlist URL")
-                                            + (pin.lastSyncedAt.map { " · Last synced \($0.formatted(date: .abbreviated, time: .shortened))" } ?? " · Not synced yet")
+                                            + (pin.lastSyncedAt.map { " · Last synced \(formatDateAndTime($0))" } ?? " · Not synced yet")
                                         )
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundColor(.secondary)
                                     }
                                     Spacer()
                                     Button("Unpin") { model.removePinned(pin) }
@@ -905,9 +984,9 @@ private struct OverviewView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Database Snapshots", systemImage: "clock.arrow.circlepath")
                         .font(.headline)
-                        .symbolRenderingMode(.hierarchical)
+                        .hierarchicalSymbol()
                     Text("Auto-saved daily on change and before sync, delete, repair, or restore. Keeps the latest 20 automatic backups.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
                 LiquidGlassBar(spacing: 10) {
@@ -920,15 +999,15 @@ private struct OverviewView: View {
             }
 
             if model.snapshots.isEmpty {
-                Text("No snapshots saved yet.").font(.callout).foregroundStyle(.secondary)
+                Text("No snapshots saved yet.").font(.callout).foregroundColor(.secondary)
             } else {
                 ForEach(visibleSnapshots) { snap in
                     Divider()
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(snap.name).font(.callout.weight(.medium))
-                            Text("\(snap.date.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(snap.sizeBytes))")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("\(formatDateAndTime(snap.date)) · \(formatBytes(snap.sizeBytes))")
+                                .font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
                         HStack(spacing: 10) {
@@ -936,7 +1015,7 @@ private struct OverviewView: View {
                                 .glassButton()
                                 .disabled(model.running)
                             if !snap.isInitialBackup {
-                                Button(role: .destructive) {
+                                Button {
                                     model.deleteSnapshotNow(snap)
                                 } label: {
                                     Image(systemName: "trash")
@@ -963,7 +1042,7 @@ private struct OverviewView: View {
                         .font(.callout)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.secondary)
                 }
             }
         }
@@ -981,11 +1060,11 @@ private struct ListeningStatsCard: View {
             HStack {
                 Label("Click Wheel Listening Stats", systemImage: "chart.bar.xaxis")
                     .font(.headline)
-                    .symbolRenderingMode(.hierarchical)
+                    .hierarchicalSymbol()
                 Spacer()
                 Text("Library runtime: \(formatHoursMinutes(stats.totalLibrarySeconds))")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundColor(.secondary)
             }
 
             LazyVGrid(
@@ -1033,9 +1112,9 @@ private struct RankedListColumn: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(heading).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text(heading).font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
             if items.isEmpty {
-                Text("No plays yet").font(.caption).foregroundStyle(.secondary)
+                Text("No plays yet").font(.caption).foregroundColor(.secondary)
             } else {
                 ForEach(Array(items.prefix(5).enumerated()), id: \.element.id) { idx, item in
                     let metric = item.plays > 0 ? Double(item.plays) : Double(item.trackCount)
@@ -1046,7 +1125,7 @@ private struct RankedListColumn: View {
                                 .lineLimit(1)
                             Spacer(minLength: 6)
                             Text(item.plays > 0 ? "\(item.plays) plays" : "\(item.trackCount) songs")
-                                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                                .font(.caption2).compatibleMonospacedDigit().foregroundColor(.secondary)
                         }
                         GeometryReader { geo in
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -1067,8 +1146,8 @@ private struct StatBadge: View {
     let value: String
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.headline).contentTransition(.numericText())
+            Text(title).font(.caption).foregroundColor(.secondary)
+            Text(value).font(.headline).numericTransition()
         }
     }
 }
@@ -1098,7 +1177,7 @@ private struct LibraryView: View {
                     ColumnBrowserView(model: model)
                 }
             }
-            .searchable(text: $model.librarySearch, prompt: "Search title, artist, album, genre, or year")
+            .librarySearchField(text: $model.librarySearch)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Picker("View", selection: $model.libraryViewMode) {
@@ -1145,9 +1224,9 @@ private struct LibraryView: View {
                         model.extractTracksToMac()
                     }.disabled(model.running || model.tracks.isEmpty)
                     if !model.selectedTrackIDs.isEmpty {
-                        Button("Remove from iPod", systemImage: "trash", role: .destructive) {
+                        Button {
                             model.deleteTracksFromIPod(model.selectedTrackIDs)
-                        }.disabled(model.running)
+                        } label: { Label("Remove from iPod", systemImage: "trash") }.disabled(model.running)
                     }
                 }
             }
@@ -1160,14 +1239,46 @@ private struct TrackTableView: View {
     let tracks: [IPodTrack]
 
     var body: some View {
+        if #available(macOS 13, *) {
+            trackTable
+        } else {
+            List(selection: $model.selectedTrackIDs) {
+                ForEach(tracks) { track in
+                    HStack {
+                        Button { model.togglePlay(track, queue: tracks) } label: {
+                            Image(systemName: model.playingTrackID == track.id && !model.isPaused
+                                  ? "pause.circle.fill" : "play.circle.fill")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!track.fileExists)
+                        VStack(alignment: .leading) {
+                            Text(track.title).lineLimit(1)
+                            Text([track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Text(track.durationFormatted).foregroundColor(.secondary)
+                        StarRatingInline(stars: track.stars) { model.setTrackStars(track, stars: $0) }
+                    }
+                    .tag(track.id)
+                    .contextMenu { TrackContextMenu(model: model, ids: [track.id], queue: tracks) }
+                }
+            }
+        }
+    }
+
+    @available(macOS 13, *)
+    private var trackTable: some View {
         Table(tracks, selection: $model.selectedTrackIDs) {
             TableColumn("") { track in
                 Button { model.togglePlay(track, queue: tracks) } label: {
                     Image(systemName: !track.fileExists
                           ? "exclamationmark.triangle.fill"
                           : (model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill"))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(!track.fileExists ? Color.orange : (model.playingTrackID == track.id ? Color.accentColor : Color.secondary))
+                        .hierarchicalSymbol()
+                        .foregroundColor(!track.fileExists ? Color.orange : (model.playingTrackID == track.id ? Color.accentColor : Color.secondary))
                 }.buttonStyle(.borderless).disabled(!track.fileExists)
             }.width(28)
 
@@ -1177,13 +1288,13 @@ private struct TrackTableView: View {
                     if track.isAudiobookMode {
                         Image(systemName: "book.closed.fill")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundColor(.secondary)
                             .help("Audiobook Mode (Remember Position & Skip Shuffle)")
                     }
                     if let scText = SoundCheck.formattedDB(track.soundCheck) {
                         Image(systemName: "speaker.wave.2.fill")
                             .font(.caption2)
-                            .foregroundStyle(.secondary.opacity(0.75))
+                            .foregroundColor(.secondary.opacity(0.75))
                             .help("Sound Check: \(scText)")
                     }
                 }
@@ -1193,14 +1304,14 @@ private struct TrackTableView: View {
             TableColumn("Album", value: \.album)
 
             TableColumn("Time") { track in
-                Text(track.durationFormatted).monospacedDigit().foregroundStyle(.secondary)
+                Text(track.durationFormatted).compatibleMonospacedDigit().foregroundColor(.secondary)
             }.width(55)
 
             TableColumn("Plays") { track in
                 Text("\(track.playCount)")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+                    .compatibleMonospacedDigit()
+                    .foregroundColor(.secondary)
+                    .numericTransition()
             }.width(52)
 
             TableColumn("Rating") { track in
@@ -1272,7 +1383,7 @@ private struct TrackContextMenu: View {
                 }
             }
             Divider()
-            Button("Remove Offline Copy from iPod…", role: .destructive) {
+            Button("Remove Offline Copy from iPod…") {
                 model.deleteTracksFromIPod(ids)
             }
         }
@@ -1328,17 +1439,17 @@ private struct AlbumBrowserContainer: View {
                                     Text(group.title)
                                         .font(.callout.weight(.semibold))
                                         .lineLimit(1)
-                                        .foregroundStyle(.primary)
+                                        .foregroundColor(.primary)
                                     Text(group.artist)
                                         .font(.caption)
                                         .lineLimit(1)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundColor(.secondary)
                                     Text([
                                         group.year > 0 ? "\(group.year)" : nil,
                                         "\(group.tracks.count) song\(group.tracks.count == 1 ? "" : "s")"
                                     ].compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary.opacity(0.8))
+                                    .foregroundColor(.secondary.opacity(0.8))
                                 }
                                 .frame(width: 164, alignment: .leading)
                             }
@@ -1380,14 +1491,14 @@ private struct AlbumDetailView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text(album.title).font(.system(size: 26, weight: .bold, design: .rounded))
-                        Text(album.artist).font(.title3).foregroundStyle(.tint)
+                        Text(album.artist).font(.title3).foregroundColor(.accentColor)
                         Text([
                             album.genre.isEmpty ? nil : album.genre,
                             album.year > 0 ? "\(album.year)" : nil,
                             "\(album.tracks.count) songs",
                             album.totalDurationFormatted
                         ].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
 
                         VStack(alignment: .leading, spacing: 8) {
                             LiquidGlassBar(spacing: 10) {
@@ -1428,37 +1539,37 @@ private struct AlbumDetailView: View {
                 ForEach(album.tracks) { track in
                     HStack(spacing: 14) {
                         Text(track.trackNumber > 0 ? "\(track.trackNumber)" : "–")
-                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .font(.caption).compatibleMonospacedDigit().foregroundColor(.secondary)
                             .frame(width: 24, alignment: .trailing)
 
                         Button { model.togglePlay(track, queue: album.tracks) } label: {
                             Image(systemName: model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill")
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(model.playingTrackID == track.id ? Color.accentColor : Color.secondary)
+                                .hierarchicalSymbol()
+                                .foregroundColor(model.playingTrackID == track.id ? Color.accentColor : Color.secondary)
                         }.buttonStyle(.borderless).disabled(!track.fileExists)
 
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.title).fontWeight(.medium)
                             if track.artist.caseInsensitiveCompare(album.artist) != .orderedSame {
-                                Text(track.artist).font(.caption).foregroundStyle(.secondary)
+                                Text(track.artist).font(.caption).foregroundColor(.secondary)
                             }
                         }
                         Spacer()
                         if track.playCount > 0 {
                             Text("\(track.playCount) plays")
-                                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                                .font(.caption2).compatibleMonospacedDigit().foregroundColor(.secondary)
                         }
                         StarRatingInline(stars: track.stars) { newStars in
                             model.setTrackStars(track, stars: newStars)
                         }
                         Text(track.durationFormatted)
-                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .font(.caption).compatibleMonospacedDigit().foregroundColor(.secondary)
                             .frame(width: 44, alignment: .trailing)
                         Button {
                             model.openTagEditor(for: [track.id])
                         } label: {
                             Image(systemName: "ellipsis.circle")
-                                .foregroundStyle(.secondary)
+                                .foregroundColor(.secondary)
                                 .frame(width: 24, height: 24)
                         }
                         .buttonStyle(.borderless)
@@ -1529,7 +1640,7 @@ private struct BrowserFilterPane: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundColor(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             Divider()
@@ -1560,14 +1671,14 @@ private struct TagEditorSheet: View {
             HStack {
                 Image(systemName: "tag.fill")
                     .font(.title2)
-                    .foregroundStyle(.tint)
+                    .foregroundColor(.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isSingle ? "Edit Track Metadata" : "Batch Edit \(model.editingTrackIDs.count) Songs")
                         .font(.title3.bold())
                     Text(isSingle
                          ? "Changes are written directly to iTunesDB and linked to your iPod's Album table."
                          : "Blank text fields are left unchanged on each individual song.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
             }
@@ -1599,7 +1710,7 @@ private struct TagEditorSheet: View {
                     Text("Rating")
                     Spacer()
                     if model.editStars < 0 {
-                        Text("Mixed").font(.caption).foregroundStyle(.secondary)
+                        Text("Mixed").font(.caption).foregroundColor(.secondary)
                     }
                     StarRatingInline(stars: max(0, model.editStars)) { newStars in
                         model.editStars = newStars
@@ -1646,7 +1757,7 @@ private struct TagEditorSheet: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .groupedForm()
 
             HStack(spacing: 12) {
                 Spacer()
@@ -1698,22 +1809,21 @@ private struct PlaylistsView: View {
                     List(model.playlists, selection: $model.selectedPlaylistID) { pl in
                         HStack {
                             Image(systemName: pl.isMaster ? "ipod" : (pl.isSmart ? "gearshape" : "music.note.list"))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(pl.isMaster ? Color.accentColor : Color.secondary)
+                                .hierarchicalSymbol()
+                                .foregroundColor(pl.isMaster ? Color.accentColor : Color.secondary)
                             Text(pl.name).lineLimit(1)
                             Spacer()
                             Text("\(pl.trackIDs.count)")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
+                                .font(.caption).foregroundColor(.secondary)
+                                .numericTransition()
                         }
                         .padding(.vertical, 2)
                         .tag(pl.id)
                     }
                     Divider()
                     HStack(spacing: 10) {
-                        TextField("New playlist…", text: $model.newPlaylistName)
+                        TextField("New playlist…", text: $model.newPlaylistName, onCommit: makePlaylist)
                             .textFieldStyle(.roundedBorder)
-                            .onSubmit(makePlaylist)
                             .disabled(model.ipodVolume == nil)
                         Button("Add", action: makePlaylist)
                             .glassButton(prominent: true)
@@ -1723,11 +1833,11 @@ private struct PlaylistsView: View {
                     List(model.musicAppPlaylists, selection: $model.selectedMusicAppPlaylistID) { mpl in
                         HStack(spacing: 8) {
                             Image(systemName: model.isPinned(mpl) ? "pin.fill" : "music.note.house")
-                                .foregroundStyle(model.isPinned(mpl) ? Color.accentColor : Color.secondary)
+                                .foregroundColor(model.isPinned(mpl) ? Color.accentColor : Color.secondary)
                             Text(mpl.name).lineLimit(1)
                             Spacer()
                             Text("\(mpl.tracks.count)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundColor(.secondary)
                         }
                         .padding(.vertical, 2)
                         .tag(mpl.id)
@@ -1761,7 +1871,7 @@ private struct PlaylistsView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(playlist.name).font(.title2.bold())
                                     Text("\(resolved.count) songs" + (playlist.isMaster ? " · Master Library" : (playlist.isSmart ? " · System / Smart Playlist" : "")))
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundColor(.secondary)
                                 }
                                 Spacer()
                                 LiquidGlassBar(spacing: 12) {
@@ -1776,9 +1886,9 @@ private struct PlaylistsView: View {
                                         }.glassButton().disabled(model.running)
                                     }
                                     if !playlist.isMaster && !playlist.isSmart {
-                                        Button("Delete Playlist", systemImage: "trash", role: .destructive) {
+                                        Button {
                                             model.playlistPendingDelete = playlist
-                                        }.glassButton().disabled(model.running)
+                                        } label: { Label("Delete Playlist", systemImage: "trash") }.glassButton().disabled(model.running)
                                     }
                                 }
                             }
@@ -1793,27 +1903,27 @@ private struct PlaylistsView: View {
                                     ForEach(Array(playlist.trackIDs.enumerated()), id: \.offset) { index, tid in
                                         if let track = trackMap[tid] {
                                             HStack(spacing: 14) {
-                                                Text("\(index + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+                                                Text("\(index + 1)").font(.caption).compatibleMonospacedDigit().foregroundColor(.secondary).frame(width: 26, alignment: .trailing)
                                                 Button { model.togglePlay(track, queue: resolved) } label: {
                                                     Image(systemName: !track.fileExists
                                                           ? "exclamationmark.triangle.fill"
                                                           : (model.playingTrackID == track.id && !model.isPaused ? "pause.circle.fill" : "play.circle.fill"))
-                                                        .symbolRenderingMode(.hierarchical)
-                                                        .foregroundStyle(!track.fileExists ? Color.orange : (model.playingTrackID == track.id ? Color.accentColor : Color.secondary))
+                                                        .hierarchicalSymbol()
+                                                        .foregroundColor(!track.fileExists ? Color.orange : (model.playingTrackID == track.id ? Color.accentColor : Color.secondary))
                                                 }.buttonStyle(.borderless).disabled(!track.fileExists)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(track.title).fontWeight(.medium)
-                                                    Text("\(track.artist) · \(track.album)").font(.caption).foregroundStyle(.secondary)
+                                                    Text("\(track.artist) · \(track.album)").font(.caption).foregroundColor(.secondary)
                                                 }
                                                 Spacer()
                                                 StarRatingInline(stars: track.stars) { newStars in
                                                     model.setTrackStars(track, stars: newStars)
                                                 }
-                                                Text(track.durationFormatted).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                                Text(track.durationFormatted).font(.caption).compatibleMonospacedDigit().foregroundColor(.secondary)
                                                 if !playlist.isMaster && !playlist.isSmart {
                                                     Button { model.removeTrackAtOffset(index, from: playlist) } label: {
                                                         Image(systemName: "minus.circle")
-                                                            .foregroundStyle(.secondary)
+                                                            .foregroundColor(.secondary)
                                                             .frame(width: 24, height: 24)
                                                     }.buttonStyle(.borderless).help("Remove from playlist").accessibilityLabel("Remove from playlist")
                                                 }
@@ -1866,7 +1976,7 @@ private struct PlaylistsView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(mpl.name).font(.title2.bold())
                                     Text(headerSubtitle)
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundColor(.secondary)
                                 }
                                 Spacer()
                                 LiquidGlassBar(spacing: 12) {
@@ -1904,26 +2014,26 @@ private struct PlaylistsView: View {
                                 ForEach(Array(mpl.tracks.enumerated()), id: \.offset) { idx, mTrack in
                                     let onIPod = syncPlan?.existingTrackIDByOffset[idx] != nil
                                     HStack(spacing: 14) {
-                                        Text("\(idx + 1)").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
+                                        Text("\(idx + 1)").font(.caption).compatibleMonospacedDigit().foregroundColor(.secondary).frame(width: 26, alignment: .trailing)
                                         if onIPod {
                                             Image(systemName: "checkmark.circle.fill")
                                                 .font(.caption)
-                                                .foregroundStyle(Color.green)
+                                                .foregroundColor(Color.green)
                                                 .help(mTrack.isLocalDRMFree ? "On iPod & saved DRM-free on Mac" : "Already on iPod")
                                         } else if mTrack.isLocalDRMFree {
                                             Image(systemName: "internaldrive")
                                                 .font(.caption)
-                                                .foregroundStyle(Color.teal)
+                                                .foregroundColor(Color(red: 0.19, green: 0.69, blue: 0.69))
                                                 .help("Local DRM-free file on Mac (ready to copy to iPod)")
                                         } else {
                                             Image(systemName: "icloud.and.arrow.down")
                                                 .font(.caption)
-                                                .foregroundStyle(Color.accentColor)
+                                                .foregroundColor(Color.accentColor)
                                                 .help("Apple Music cloud track (will download via gamdl on sync)")
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(mTrack.title).fontWeight(.medium)
-                                            Text("\(mTrack.artist) · \(mTrack.album)").font(.caption).foregroundStyle(.secondary)
+                                            Text("\(mTrack.artist) · \(mTrack.album)").font(.caption).foregroundColor(.secondary)
                                         }
                                         Spacer()
                                         if mTrack.stars > 0 {
@@ -1965,23 +2075,11 @@ private struct PlaylistsView: View {
                 }
             }
         }
-        .alert(
-            "Delete Playlist?",
-            isPresented: Binding(
-                get: { model.playlistPendingDelete != nil },
-                set: { if !$0 { model.playlistPendingDelete = nil } }
-            ),
-            presenting: model.playlistPendingDelete
-        ) { pl in
-            Button("Delete", role: .destructive) {
-                model.playlistPendingDelete = nil
-                model.deleteSelectedPlaylist(pl)
-            }
-            Button("Cancel", role: .cancel) {
-                model.playlistPendingDelete = nil
-            }
-        } message: { pl in
-            Text("Delete '\(pl.name)' from your iPod? Songs remain in your library.")
+        .alert(item: $model.playlistPendingDelete) { playlist in
+            Alert(title: Text("Delete Playlist?"),
+                  message: Text("Delete '\(playlist.name)' from your iPod? Songs remain in your library."),
+                  primaryButton: .destructive(Text("Delete")) { model.deleteSelectedPlaylist(playlist) },
+                  secondaryButton: .cancel())
         }
     }
 
@@ -2001,12 +2099,12 @@ private struct CrateDiggerSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "sparkles")
                     .font(.title2)
-                    .foregroundStyle(.tint)
+                    .foregroundColor(.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("On-Device AI Crate Digger")
                         .font(.title3.bold())
                     Text("Builds a Click Wheel playlist privately on your Mac from the \(model.tracks.count) songs already on your iPod.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
             }
@@ -2014,12 +2112,11 @@ private struct CrateDiggerSheet: View {
             if !model.intelligenceState.isReady {
                 Text(model.intelligenceState.statusText)
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundColor(.orange)
             }
 
-            TextField("Describe a playlist vibe (e.g. 'Upbeat 2000s songs under 4 minutes')…", text: $model.crateDiggerPrompt)
+            TextField("Describe a playlist vibe (e.g. 'Upbeat 2000s songs under 4 minutes')…", text: $model.crateDiggerPrompt, onCommit: model.runCrateDiggerPlaylist)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit(model.runCrateDiggerPlaylist)
 
             HStack(spacing: 8) {
                 ForEach(["Late-night chill", "High-energy drive", "Unplayed hidden gems"], id: \.self) { chip in
@@ -2031,7 +2128,7 @@ private struct CrateDiggerSheet: View {
             HStack(spacing: 12) {
                 if model.aiGenerating {
                     ProgressView().controlSize(.small)
-                    Text("Curating tracks on-device…").font(.caption).foregroundStyle(.secondary)
+                    Text("Curating tracks on-device…").font(.caption).foregroundColor(.secondary)
                 }
                 Spacer()
                 Button("Cancel") { model.showCrateDiggerSheet = false }
@@ -2125,7 +2222,7 @@ private struct ImportQueueView: View {
                 if model.gamdlAuthenticated {
                     Menu {
                         Button("Sign In Again…") { model.signInGamdl(again: true) }
-                        Button("Log Out", role: .destructive, action: model.logoutGamdl)
+                        Button("Log Out", action: model.logoutGamdl)
                     } label: {
                         Label("Gamdl Signed In", systemImage: "checkmark.circle.fill")
                     }.disabled(model.running)
@@ -2161,13 +2258,12 @@ private struct AIDiscoveryView: View {
         VStack(alignment: .leading, spacing: 14) {
             LiquidGlassBar(spacing: 10) {
                 HStack(spacing: 10) {
-                    Image(systemName: "sparkles").foregroundStyle(.tint)
-                    TextField("Ask for a mood or vibe (e.g. 'I want something new — fun, groovy, and not too boring')…", text: $model.aiPrompt)
+                    Image(systemName: "sparkles").foregroundColor(.accentColor)
+                    TextField("Ask for a mood or vibe (e.g. 'I want something new — fun, groovy, and not too boring')…", text: $model.aiPrompt, onCommit: model.runAIDiscovery)
                         .textFieldStyle(.plain)
-                        .onSubmit(model.runAIDiscovery)
                     if !model.aiPrompt.isEmpty {
                         Button { model.aiPrompt = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -2194,7 +2290,7 @@ private struct AIDiscoveryView: View {
                         .frame(width: 7, height: 7)
                     Text(model.intelligenceState.statusText)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                 }
 
                 Spacer()
@@ -2204,7 +2300,7 @@ private struct AIDiscoveryView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note.list")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundColor(.secondary)
                     TextField("Playlist (optional)", text: $model.aiTargetPlaylist)
                         .textFieldStyle(.plain)
                         .font(.callout)
@@ -2234,7 +2330,7 @@ private struct AIDiscoveryView: View {
                 VStack(spacing: 12) {
                     ProgressView("Thinking on-device & verifying on Apple Music…")
                     Text("Uses macOS FoundationModels locally + your iPod listening stats—nothing sent to third-party AI APIs.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 Spacer()
@@ -2248,7 +2344,7 @@ private struct AIDiscoveryView: View {
             } else {
                 HStack {
                     Text("\(model.aiPicks.count) verified picks not yet on your iPod")
-                        .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                        .font(.callout.weight(.medium)).foregroundColor(.secondary)
                     Spacer()
                     Button(model.pushToIPod && model.ipodVolume != nil ? "Download & Copy All to iPod" : "Download All",
                            systemImage: "arrow.down.circle.fill",
@@ -2279,14 +2375,14 @@ private struct AIDiscoveryView: View {
                                         Text(item.kind == .album ? "ALBUM" : "SONG")
                                             .font(.system(size: 9, weight: .bold))
                                             .padding(.horizontal, 7).padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                            .foregroundStyle(.tint)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                            .foregroundColor(.accentColor)
                                     }
                                     Text("\(item.artist)" + (item.year.isEmpty ? "" : " · \(item.year)") + (item.genre.isEmpty ? "" : " · \(item.genre)"))
-                                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                        .font(.callout).foregroundColor(.secondary).lineLimit(1)
                                     Text(pick.reason)
                                         .font(.caption)
-                                        .foregroundStyle(.primary.opacity(0.85))
+                                        .foregroundColor(.primary.opacity(0.85))
                                         .lineLimit(2)
                                 }
 
@@ -2334,16 +2430,15 @@ private struct CatalogSearchView: View {
         VStack(alignment: .leading, spacing: 16) {
             LiquidGlassBar(spacing: 10) {
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search albums, songs, or artists on Apple Music…", text: $model.catalogQuery)
+                    Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+                    TextField("Search albums, songs, or artists on Apple Music…", text: $model.catalogQuery, onCommit: model.performCatalogSearch)
                         .textFieldStyle(.plain)
-                        .onSubmit(model.performCatalogSearch)
                     if !model.catalogQuery.isEmpty {
                         Button {
                             model.catalogQuery = ""
                             model.catalogHasSearched = false
                         } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
@@ -2408,18 +2503,18 @@ private struct CatalogSearchView: View {
                                         Text(item.kind == .album ? "ALBUM" : "SONG")
                                             .font(.system(size: 9, weight: .bold))
                                             .padding(.horizontal, 7).padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                            .foregroundStyle(.tint)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                            .foregroundColor(.accentColor)
                                     }
                                     Text(item.kind == .song && !item.album.isEmpty ? "\(item.artist) · \(item.album)" : item.artist)
-                                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                        .font(.callout).foregroundColor(.secondary).lineLimit(1)
                                     Text([
                                         item.genre.isEmpty ? nil : item.genre,
                                         item.year.isEmpty ? nil : item.year,
                                         item.kind == .album && item.trackCount > 0 ? "\(item.trackCount) songs" : nil,
                                         item.durationFormatted.isEmpty ? nil : item.durationFormatted
                                     ].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption2).foregroundStyle(.secondary.opacity(0.85))
+                                    .font(.caption2).foregroundColor(.secondary.opacity(0.85))
                                 }
 
                                 Spacer(minLength: 14)
@@ -2466,13 +2561,12 @@ private struct TransferQueuePane: View {
         VStack(alignment: .leading, spacing: 16) {
             LiquidGlassBar(spacing: 10) {
                 HStack(spacing: 10) {
-                    Image(systemName: "link").foregroundStyle(.secondary)
-                    TextField("Paste Apple Music song, album, playlist, or artist URL (playlists auto-sync to iPod)…", text: $model.urlInput)
+                    Image(systemName: "link").foregroundColor(.secondary)
+                    TextField("Paste Apple Music song, album, playlist, or artist URL (playlists auto-sync to iPod)…", text: $model.urlInput, onCommit: model.addURL)
                         .textFieldStyle(.plain)
-                        .onSubmit(model.addURL)
                     if !model.urlInput.isEmpty {
                         Button { model.urlInput = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -2497,11 +2591,11 @@ private struct TransferQueuePane: View {
                     }.disabled(model.running)
                     if model.preset == .ipod {
                         Text("ALAC · 16-bit · 44.1 kHz · Stereo")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundColor(.secondary)
                     }
                 }
                 HStack(spacing: 12) {
-                    Text("Mac Output").foregroundStyle(.secondary)
+                    Text("Mac Output").foregroundColor(.secondary)
                     Text(model.output.path).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 12)
                     Button("Choose…", action: model.chooseOutput)
@@ -2522,7 +2616,7 @@ private struct TransferQueuePane: View {
                             }
                         } else {
                             Text("Queue saves automatically—gather or download items anytime, then connect your iPod to push.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundColor(.secondary)
                         }
                         Spacer(minLength: 0)
                     }
@@ -2550,11 +2644,11 @@ private struct TransferQueuePane: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
                             Image(systemName: job.state == "Completed" ? "checkmark.circle.fill" : (job.source.isFileURL ? "music.note" : "arrow.down.circle"))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(job.state == "Completed" ? Color.green : Color.secondary)
+                                .hierarchicalSymbol()
+                                .foregroundColor(job.state == "Completed" ? Color.green : Color.secondary)
                             Text(job.label).fontWeight(.medium)
                             Spacer(minLength: 12)
-                            Text(job.state).font(.callout).foregroundStyle(.secondary)
+                            Text(job.state).font(.callout).foregroundColor(.secondary)
                             if let file = job.output {
                                 Button("Reveal", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
                                     .glassButton()
@@ -2569,11 +2663,11 @@ private struct TransferQueuePane: View {
                             }
                         }
                         if ["Downloading", "Inspecting", "Converting", "Syncing iPod"].contains(job.state) {
-                            if let value = job.progress { ProgressView(value: value).tint(.accentColor) }
+                            if let value = job.progress { ProgressView(value: value).accentColor(.accentColor) }
                             else { ProgressView().progressViewStyle(.linear) }
                         }
-                        if !job.status.isEmpty { Text(job.status).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
-                        if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                        if !job.status.isEmpty { Text(job.status).font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail) }
+                        if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundColor(.red).selectableText() }
                     }.padding(.vertical, 8)
                 }
             }
@@ -2582,8 +2676,8 @@ private struct TransferQueuePane: View {
 
             HStack(spacing: 14) {
                 Text("\(model.jobs.count) items · \(model.jobs.filter { $0.state == "Completed" }.count) completed")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+                    .font(.callout).foregroundColor(.secondary)
+                    .numericTransition()
                 Spacer()
                 LiquidGlassBar(spacing: 12) {
                     if model.jobs.contains(where: { $0.state == "Completed" }) {
@@ -2594,7 +2688,7 @@ private struct TransferQueuePane: View {
                         .glassButton()
                         .disabled(model.running || !model.jobs.contains { ["Failed", "Cancelled"].contains($0.state) })
                     if model.running {
-                        Button("Cancel", role: .destructive, action: model.cancel)
+                        Button("Cancel", action: model.cancel)
                             .glassButton()
                     } else {
                         Button("Start Queue", systemImage: "play.fill", action: model.start)
@@ -2626,7 +2720,7 @@ private struct NotesView: View {
                     )) { note in
                         HStack {
                             Image(systemName: note.name.lowercased().hasPrefix("lyrics/") ? "music.mic" : "doc.plaintext")
-                                .foregroundStyle(note.name.lowercased().hasPrefix("lyrics/") ? Color.accentColor : Color.secondary)
+                                .foregroundColor(note.name.lowercased().hasPrefix("lyrics/") ? Color.accentColor : Color.secondary)
                             Text(note.name).lineLimit(1)
                         }
                         .padding(.vertical, 2)
@@ -2639,7 +2733,7 @@ private struct NotesView: View {
                         }.glassButton()
                         Spacer()
                         if let id = model.selectedNoteID, let note = model.notes.first(where: { $0.id == id }) {
-                            Button(role: .destructive) {
+                            Button {
                                 model.notePendingDelete = note
                             } label: { Image(systemName: "trash") }
                             .glassButton()
@@ -2667,9 +2761,9 @@ private struct NotesView: View {
 
                         let byteCount = model.draftNoteBody.utf8.count
                         Text("\(byteCount) / 4096 bytes")
-                            .font(.caption).monospacedDigit()
-                            .foregroundStyle(byteCount > 4096 ? Color.orange : Color.secondary)
-                            .contentTransition(.numericText())
+                            .font(.caption).compatibleMonospacedDigit()
+                            .foregroundColor(byteCount > 4096 ? Color.orange : Color.secondary)
+                            .numericTransition()
 
                         Button("Save to iPod", systemImage: "square.and.arrow.down") {
                             if let saved = model.saveNote(title: model.draftNoteTitle.isEmpty ? "Note" : model.draftNoteTitle, content: model.draftNoteBody) {
@@ -2681,7 +2775,7 @@ private struct NotesView: View {
                     }
                     if model.draftNoteBody.utf8.count > 4096 {
                         Text("Note: 4th-gen stock iPod firmware truncates individual notes beyond 4 KB (4,096 bytes). 'Generate Pocket Lyrics' splits long lyrics automatically.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundColor(.orange)
                     }
                     TextEditor(text: $model.draftNoteBody)
                         .font(.system(.body, design: .monospaced))
@@ -2705,42 +2799,29 @@ private struct NotesView: View {
                     }.disabled(model.running || model.tracks.isEmpty)
                 }
             }
-            .alert(
-                "Delete Note?",
-                isPresented: Binding(
-                    get: { model.notePendingDelete != nil },
-                    set: { if !$0 { model.notePendingDelete = nil } }
-                ),
-                presenting: model.notePendingDelete
-            ) { note in
-                Button("Delete", role: .destructive) {
-                    model.notePendingDelete = nil
-                    model.deleteNote(note)
-                    model.selectedNoteID = nil
-                    model.draftNoteTitle = ""
-                    model.draftNoteBody = ""
+            .background(
+                Color.clear.alert(item: $model.notePendingDelete) { note in
+                    Alert(title: Text("Delete Note?"),
+                          message: Text("Delete '\(note.name)' from your iPod?"),
+                          primaryButton: .destructive(Text("Delete")) {
+                              model.deleteNote(note)
+                              model.selectedNoteID = nil
+                              model.draftNoteTitle = ""
+                              model.draftNoteBody = ""
+                          },
+                          secondaryButton: .cancel())
                 }
-                Button("Cancel", role: .cancel) {
-                    model.notePendingDelete = nil
-                }
-            } message: { note in
-                Text("Delete '\(note.name)' from your iPod?")
-            }
-            .alert(
-                "Discard Unsaved Changes?",
-                isPresented: Binding(
-                    get: { model.pendingNoteSwitchTarget != nil },
-                    set: { if !$0 { model.pendingNoteSwitchTarget = nil } }
-                )
-            ) {
-                Button("Discard Changes", role: .destructive) {
-                    model.confirmDiscardNoteChanges()
-                }
-                Button("Keep Editing", role: .cancel) {
-                    model.pendingNoteSwitchTarget = nil
-                }
-            } message: {
-                Text("You have unsaved edits in the current note.")
+            )
+            .alert(isPresented: Binding(
+                get: { model.pendingNoteSwitchTarget != nil },
+                set: { _ in }
+            )) {
+                Alert(title: Text("Discard Unsaved Changes?"),
+                      message: Text("You have unsaved edits in the current note."),
+                      primaryButton: .destructive(Text("Discard Changes"), action: model.confirmDiscardNoteChanges),
+                      secondaryButton: .cancel(Text("Keep Editing")) {
+                          model.pendingNoteSwitchTarget = nil
+                      })
             }
         }
     }
@@ -2770,9 +2851,9 @@ private struct EmptyStateView: View {
             }
         } else {
             VStack(spacing: 8) {
-                Image(systemName: systemImage).font(.largeTitle).foregroundStyle(.secondary)
+                Image(systemName: systemImage).font(.largeTitle).foregroundColor(.secondary)
                 Text(title).font(.headline)
-                description?.foregroundStyle(.secondary)
+                description?.foregroundColor(.secondary)
             }
             .multilineTextAlignment(.center)
             .padding()
@@ -2807,8 +2888,7 @@ private struct TelemetryMenuToggle: View {
 
 struct ClickWheelApp: App {
     var body: some Scene {
-        WindowGroup { ContentView() }
-            .defaultSize(width: 1100, height: 740)
+        WindowGroup { ContentView().frame(idealWidth: 1100, idealHeight: 740) }
             .commands {
                 CommandGroup(replacing: .newItem) {}
                 CommandGroup(after: .appInfo) {

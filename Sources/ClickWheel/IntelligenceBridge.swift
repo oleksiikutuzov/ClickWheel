@@ -336,6 +336,7 @@ enum IntelligenceBridge {
 
 // MARK: - AppIntents (Shortcuts / Spotlight / Siri Actions)
 
+@available(macOS 13, *)
 struct DiscoverAndSyncIPodIntent: AppIntent {
     static let title: LocalizedStringResource = "Suggest & Sync Music to iPod"
     static let description = IntentDescription("Uses on-device Apple Intelligence and your Click Wheel listening stats to suggest new music on Apple Music, download lossless ALAC via gamdl, and sync it to your iPod.")
@@ -372,6 +373,7 @@ struct DiscoverAndSyncIPodIntent: AppIntent {
     }
 }
 
+@available(macOS 13, *)
 struct BuildIPodPlaylistIntent: AppIntent {
     static let title: LocalizedStringResource = "Build Smart iPod Playlist"
     static let description = IntentDescription("Curates a playlist on your connected iPod from existing tracks using on-device Apple Intelligence.")
@@ -390,6 +392,7 @@ struct BuildIPodPlaylistIntent: AppIntent {
     }
 }
 
+@available(macOS 13, *)
 struct ClickWheelShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
