@@ -2,6 +2,11 @@ name: Build & Test ClickWheel
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to publish using the macOS 26 runner
+        type: string
+        required: false
   push:
     tags:
       - "v*"
@@ -34,6 +39,8 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
       - name: Install Intel FFmpeg test tools
         if: matrix.runner == 'macos-15-intel'
         working-directory: ${{ runner.temp }}
@@ -67,21 +74,23 @@ jobs:
   macos-arm64:
     needs: compatibility
     name: Test on Apple Silicon & Package Universal App
-    runs-on: xcode-27
+    runs-on: ${{ inputs.release_tag && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 12
     permissions:
       contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - name: Cache Swift build artifacts
         uses: actions/cache@v6
         with:
           path: .build
-          key: swift-xcode27-${{ github.repository }}-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
+          key: swift-${{ inputs.release_tag && 'macos26' || 'xcode27' }}-${{ github.repository }}-${{ runner.os }}-arm64-${{ hashFiles('Package.swift', 'scripts/build.sh') }}
           restore-keys: |
-            swift-xcode27-${{ github.repository }}-${{ runner.os }}-arm64-
+            swift-${{ inputs.release_tag && 'macos26' || 'xcode27' }}-${{ github.repository }}-${{ runner.os }}-arm64-
 
       - name: Ensure FFmpeg is available
         env:
@@ -134,29 +143,32 @@ jobs:
           retention-days: 14
 
       - name: Generate OTA Update Manifest
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
         env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/ClickWheel.app/Contents/Info.plist)"
           BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/ClickWheel.app/Contents/Info.plist)"
+          [[ "$RELEASE_TAG" == "v$VERSION" ]]
           swift -module-cache-path "$PWD/.build/module-cache" scripts/sign_update.swift \
             --manifest \
             --zip ClickWheel-macOS-universal.zip \
             --version "$VERSION" \
             --build "$BUILD" \
             --repo "${{ github.repository }}" \
-            --tag "${GITHUB_REF_NAME}" \
+            --tag "${RELEASE_TAG}" \
             --out latest.json
           cat latest.json
 
       - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
         env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" ClickWheel-macOS-universal.zip latest.json --clobber
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" ClickWheel-macOS-universal.zip latest.json --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" ClickWheel-macOS-universal.zip latest.json --generate-notes --title "ClickWheel ${GITHUB_REF_NAME}"
+            gh release create "${RELEASE_TAG}" ClickWheel-macOS-universal.zip latest.json --generate-notes --title "ClickWheel ${RELEASE_TAG}"
           fi
