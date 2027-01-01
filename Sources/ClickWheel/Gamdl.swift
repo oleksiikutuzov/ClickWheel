@@ -149,7 +149,28 @@ enum Gamdl {
     private static let audioExtensions: Set<String> = ["m4a", "mp4", "aac", "flac", "mp3", "wav", "alac"]
     private static let playlistExtensions: Set<String> = ["m3u", "m3u8"]
 
-    static func discover() -> URL? { Conversion.discover("gamdl") }
+    static let virtualEnvironmentKey = "gamdlVirtualEnvironment"
+
+    static func executable(in virtualEnvironment: URL) -> URL? {
+        let candidate = virtualEnvironment.appendingPathComponent("bin/gamdl", isDirectory: false)
+        var isDirectory = ObjCBool(false)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue, fm.isExecutableFile(atPath: candidate.path) else { return nil }
+        return candidate
+    }
+
+    static func discover() -> URL? {
+        let configuredPath = ProcessInfo.processInfo.environment["CLICKWHEEL_GAMDL_VENV"]
+            ?? UserDefaults(suiteName: "local.clickwheel.app")?.string(forKey: virtualEnvironmentKey)
+        if let configuredPath, !configuredPath.isEmpty {
+            let path = (configuredPath as NSString).expandingTildeInPath
+            if let candidate = executable(in: URL(fileURLWithPath: path, isDirectory: true)) {
+                return candidate
+            }
+        }
+        return Conversion.discover("gamdl")
+    }
 
     static func environment() -> [String: String] {
         ["TERM": "xterm-256color", "COLUMNS": "240", "FORCE_COLOR": "1", "PYTHONUNBUFFERED": "1"]

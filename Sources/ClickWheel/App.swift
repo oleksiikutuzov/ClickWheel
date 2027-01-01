@@ -2219,18 +2219,21 @@ private struct ImportQueueView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if model.gamdlAuthenticated {
-                    Menu {
+                Menu {
+                    if model.gamdlAuthenticated {
                         Button("Sign In Again…") { model.signInGamdl(again: true) }
                         Button("Log Out", action: model.logoutGamdl)
-                    } label: {
-                        Label("Gamdl Signed In", systemImage: "checkmark.circle.fill")
-                    }.disabled(model.running)
-                } else {
-                    Button("Gamdl Sign In…", systemImage: "person.badge.key") {
-                        model.signInGamdl()
-                    }.disabled(model.running)
+                    } else {
+                        Button("Sign In…") { model.signInGamdl() }
+                    }
+                    Divider()
+                    Button("Choose Virtual Environment…", action: model.chooseGamdlVirtualEnvironment)
+                    Button("Reset Virtual Environment", action: model.resetGamdlVirtualEnvironment)
+                } label: {
+                    Label(model.gamdlAuthenticated ? "Gamdl Signed In" : "Gamdl",
+                          systemImage: model.gamdlAuthenticated ? "checkmark.circle.fill" : "person.badge.key")
                 }
+                .disabled(model.running)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 if model.ipodVolume != nil {

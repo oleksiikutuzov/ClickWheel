@@ -2437,6 +2437,26 @@ private final class AudioPlayerFinishBridge: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    func chooseGamdlVirtualEnvironment() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "Select the virtual environment folder containing bin/gamdl."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard Gamdl.executable(in: url) != nil else {
+            message = "That folder does not contain an executable bin/gamdl."
+            return
+        }
+        UserDefaults(suiteName: "local.clickwheel.app")?.set(url.path, forKey: Gamdl.virtualEnvironmentKey)
+        infoBanner = "Gamdl environment set to \(url.path)"
+        message = ""
+    }
+
+    func resetGamdlVirtualEnvironment() {
+        UserDefaults(suiteName: "local.clickwheel.app")?.removeObject(forKey: Gamdl.virtualEnvironmentKey)
+        infoBanner = "Saved gamdl environment cleared."
+    }
+
     func signInGamdl(again: Bool = false) {
         guard let gamdl = Gamdl.discover() else { message = "Gamdl is not installed. Install it with 'pipx install gamdl'."; return }
         do { NSWorkspace.shared.open(try Gamdl.authScript(executable: gamdl, signInAgain: again)); message = "" }

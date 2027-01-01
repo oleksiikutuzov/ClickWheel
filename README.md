@@ -94,7 +94,9 @@ brew install pipx
 pipx install gamdl
 ```
 
-ClickWheel finds `ffmpeg`, `ffprobe`, and `gamdl` automatically across Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx venvs, and `PATH`. Nothing external is bundled inside the app.
+ClickWheel finds `ffmpeg`, `ffprobe`, and `gamdl` automatically across Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), `~/.local/bin`, pipx venvs, and `PATH`. These command-line tools are installed separately.
+
+For a custom gamdl installation, open **Add & Download → Gamdl → Choose Virtual Environment…** and select the folder containing `bin/gamdl`. The app and CLI share this setting. Set `CLICKWHEEL_GAMDL_VENV` to override it for one process. If the selected executable is unavailable, ClickWheel falls back to automatic discovery.
 
 ## Agent Connector (CLI, MCP & URL Scheme)
 
